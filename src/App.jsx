@@ -218,6 +218,9 @@ export default function App() {
   const [selectMode, setSelectMode]       = useState(false)
   const [selectBarClosing, setSelectBarClosing] = useState(false)
   const [movePicker, setMovePicker]       = useState(false)
+  const navScrollRef                       = useRef(null)
+  const [navCanScrollRight, setNavCanScrollRight] = useState(false)
+  const [navCanScrollLeft,  setNavCanScrollLeft]  = useState(false)
   const [completedOpen, setCompletedOpen]       = useState(false)
   const [completedClosing, setCompletedClosing] = useState(false)
   const closeCompleted = () => {
@@ -228,6 +231,19 @@ export default function App() {
   useEffect(() => { setCompletedOpen(false); setCompletedClosing(false) }, [active])
   useEffect(() => { setDetailTaskId(null) }, [active])
   useEffect(() => { textRef.current = text }, [text])
+
+  useEffect(() => {
+    const el = navScrollRef.current
+    if (!el) return
+    const check = () => {
+      setNavCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
+      setNavCanScrollLeft(el.scrollLeft > 1)
+    }
+    check()
+    el.addEventListener('scroll', check, { passive: true })
+    window.addEventListener('resize', check, { passive: true })
+    return () => { el.removeEventListener('scroll', check); window.removeEventListener('resize', check) }
+  }, [categories])
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -1263,10 +1279,10 @@ export default function App() {
       {/* ════════ MOBILE BOTTOM NAV ════════ */}
       <nav
         className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-nav)] border-t border-[var(--border-nav)] z-10 flex"
-        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)', paddingTop: '14px', paddingRight: 'env(safe-area-inset-right)' }}
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)', paddingTop: '14px', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}
       >
         <div className="relative flex-1 overflow-hidden">
-          <div className="flex overflow-x-auto no-scrollbar h-full">
+          <div ref={navScrollRef} className="flex overflow-x-auto no-scrollbar h-full">
           {allNavItems.map(c => {
             const count = c.id === 'archive'
               ? archiveCount
@@ -1276,12 +1292,12 @@ export default function App() {
               <button
                 key={c.id}
                 onClick={() => navTo(c.id)}
-                className="flex flex-col items-center justify-center flex-1 min-w-[68px] pt-2 pb-2 px-2 relative transition-colors"
+                className="flex flex-col items-center justify-center flex-1 min-w-[72px] pt-2 pb-2 px-2 relative transition-colors"
                 style={{ color: on ? c.color : 'var(--text-3)' }}
               >
                 {on && <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full" style={{ backgroundColor: c.color }} />}
                 <CatIcon cat={c} size={24} strokeWidth={on ? 2 : 1.6} />
-                <span className="text-[11px] font-medium mt-1.5 leading-none max-w-[52px] truncate">{c.name}</span>
+                <span className="text-[11px] font-medium mt-1.5 leading-none max-w-[56px] truncate">{c.name}</span>
                 {count > 0 && (
                   <span
                     className="absolute top-2 right-1/2 translate-x-5 w-4 h-4 rounded-full text-white flex items-center justify-center font-bold"
@@ -1293,8 +1309,10 @@ export default function App() {
               </button>
             )
           })}
+          <div className="shrink-0 w-10" aria-hidden="true" />
           </div>
-          <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-10" style={{ background: 'linear-gradient(to right, transparent, var(--bg-nav))' }} />
+          {navCanScrollLeft  && <div className="pointer-events-none absolute left-0  top-0 bottom-0 w-10" style={{ background: 'linear-gradient(to left,  transparent, var(--bg-nav))' }} />}
+          {navCanScrollRight && <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-10" style={{ background: 'linear-gradient(to right, transparent, var(--bg-nav))' }} />}
         </div>
       </nav>
     </div>
