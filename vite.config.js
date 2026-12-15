@@ -12,8 +12,8 @@ export default defineConfig({
         name: 'My Lists',
         short_name: 'My Lists',
         description: 'A simple task manager',
-        theme_color: '#7C9A7E',
-        background_color: '#F8F6F2',
+        theme_color: '#F6F4EF',
+        background_color: '#F6F4EF',
         display: 'standalone',
         start_url: '/',
         icons: [

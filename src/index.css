@@ -7,27 +7,31 @@ body { margin: 0; }
 
 /* ── Theme tokens ──────────────────────────────────────────────────────── */
 :root {
-  --bg-base:     #F8F6F2;
+  /* Direction D palette — every text/icon token meets WCAG AA on its background */
+  --bg-base:     #F6F4EF;
   --bg-nav:      #ECF0EA;
   --bg-surface:  #ffffff;
-  --bg-subtle:   #F0F4EF;
-  --bg-hover:    #F5F8F5;
-  --bg-pressed:  #E4EAE3;
+  --bg-subtle:   #EEF1EC;
+  --bg-hover:    #F2F5F1;
+  --bg-pressed:  #E2E8E1;
   --bg-starred:  #FEFBF0;
-  --border:      #E0EAE0;
-  --border-nav:  #D5E2D4;
-  --border-sub:  #F0F4EF;
-  --border-mod:  #F0F0EE;
-  --border-hov:  #C8DCC8;
-  --border-inp:  #DBE8DA;
-  --text-1:      #3D4A3E;
-  --text-2:      #637265;
-  --text-3:      #9BAA9C;
-  --text-4:      #B5C4B6;
-  --text-5:      #BFC9C0;
-  --text-6:      #C0CCC0;
-  --icon-dim:    #C0D0BF;
-  --text-med:    #5A6B5C;
+  --border:      #D3DDD2;
+  --border-nav:  #D3DDD2;
+  --border-sub:  #E4EAE3;
+  --border-mod:  #E4EAE3;
+  --border-hov:  #A9BBA9;
+  --border-inp:  #8FA390;
+  --text-1:      #1F2A20;
+  --text-2:      #3D4A3E;
+  --text-3:      #4A5A4C;
+  --text-4:      #5E6B60;
+  --text-5:      #5E6B60;
+  --text-6:      #5E6B60;
+  --icon-dim:    #5E6B60;
+  --text-med:    #3D4A3E;
+  --accent:      #3F6B45;
+  --accent-dark: #2E5233;
+  --accent-tint: #E6EFE4;
 }
 
 /* Hide scrollbar on bottom nav */
@@ -78,7 +82,7 @@ body { margin: 0; }
 
 /* Task completion */
 @keyframes task-complete {
-  0%   { opacity: 1; transform: scale(1);    background-color: white;   border-color: #E0EAE0; max-height: 80px; margin-bottom: 8px; }
+  0%   { opacity: 1; transform: scale(1);    background-color: white;   border-color: #D3DDD2; max-height: 80px; margin-bottom: 8px; }
   25%  { opacity: 1; transform: scale(1.03); background-color: #D4EDDA; border-color: #6EAF74; }
   100% { opacity: 0; transform: scale(0.96); background-color: #D4EDDA; border-color: #6EAF74; max-height: 0; margin-bottom: 0; }
 }
@@ -108,7 +112,7 @@ body { margin: 0; }
 
 /* Task deletion */
 @keyframes task-delete {
-  0%   { opacity: 1; transform: translateX(0);    background-color: white;   border-color: #E0EAE0; max-height: 80px; margin-bottom: 8px; }
+  0%   { opacity: 1; transform: translateX(0);    background-color: white;   border-color: #D3DDD2; max-height: 80px; margin-bottom: 8px; }
   25%  { opacity: 1; transform: translateX(-5px); background-color: #FDECEA; border-color: #E07070; }
   100% { opacity: 0; transform: translateX(18px); background-color: #FDECEA; border-color: #E07070; max-height: 0; margin-bottom: 0; }
 }
@@ -264,7 +268,7 @@ body { margin: 0; }
 
 /* Bulk action bar — sits above mobile nav, flush on desktop */
 .bulk-bar {
-  padding-bottom: calc(env(safe-area-inset-bottom) + 86px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 96px);
 }
 @media (min-width: 768px) {
   .bulk-bar {
@@ -320,4 +324,15 @@ body { margin: 0; }
 .check-pop {
   display: flex;
   animation: check-pop 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
+
+/* Long-press to drag on mobile: suppress iOS text callout */
+.no-callout { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+/* Floating messages sit above the mobile tab bar + "Add a task" bar */
+.toast-pos  { bottom: calc(env(safe-area-inset-bottom) + 164px); }
+.banner-pos { bottom: calc(env(safe-area-inset-bottom) + 240px); }
+@media (min-width: 768px) {
+  .toast-pos  { bottom: 20px; }
+  .banner-pos { bottom: auto; }
 }

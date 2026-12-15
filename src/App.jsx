@@ -1,11 +1,11 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useRegisterSW } from 'virtual:pwa-register/react'
 import { supabase } from './supabase.js'
 import AuthScreen from './Auth.jsx'
 import {
   DndContext, DragOverlay, closestCenter,
-  PointerSensor, TouchSensor, KeyboardSensor,
+  PointerSensor, MouseSensor, TouchSensor, KeyboardSensor,
   useSensor, useSensors,
 } from '@dnd-kit/core'
 import {
@@ -26,7 +26,7 @@ import {
   // UI icons
   Plus, Search, Pencil, X, GripVertical, Settings, ChevronDown,
   Square, SquareCheck, ListPlus, ListChecks, Trash2, MoreHorizontal, CheckCircle2,
-  KeyRound,
+  KeyRound, ChevronLeft, ChevronRight, ArrowUpDown, Check,
 } from 'lucide-react'
 
 // ── Icon registry ──────────────────────────────────────────────────────────
@@ -101,14 +101,14 @@ const CUSTOM_ICONS = [
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const DEFAULT_CATEGORIES = [
-  { id: 'general',   name: 'General',   iconName: 'clipboard-list',  color: '#7C9A7E', light: '#EEF3EC', dark: '#4A6B4C', custom: false },
+  { id: 'general',   name: 'General',   iconName: 'clipboard-list',  color: '#3F6B45', light: '#EEF3EC', dark: '#4A6B4C', custom: false },
   { id: 'groceries', name: 'Groceries', iconName: 'shopping-cart',   color: '#B89A6A', light: '#F6F0E4', dark: '#8A6E42', custom: false },
   { id: 'projects',  name: 'Projects',  iconName: 'folder-kanban',   color: '#7A9BB5', light: '#EAF0F6', dark: '#4A6B85', custom: false },
 ]
 
 const STARRED_CAT = {
   id: 'starred', name: 'Starred', iconName: 'star',
-  color: '#C4A93A', light: '#FBF6E3', dark: '#8A7020',
+  color: '#B8860B', light: '#FBF6E3', dark: '#7A5C00',
 }
 
 const PALETTE = [
@@ -173,6 +173,51 @@ function readLocalTasks() {
 
 // ── App ────────────────────────────────────────────────────────────────────
 
+// ── Contrast helpers ───────────────────────────────────────────────────────
+// Stored category colors are pastel; for display we darken them until they meet
+// WCAG AA against white, so text, icons and white-on-color buttons stay legible.
+
+const hexToRgb = hex => { const h = hex.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) }
+const rgbToHex = rgb => '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')
+const luminance = rgb => {
+  const [r, g, b] = rgb.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const contrastOnWhite = rgb => 1.05 / (luminance(rgb) + 0.05)
+function darkenTo(hex, target) {
+  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return hex
+  let rgb = hexToRgb(hex)
+  for (let i = 0; i < 60 && contrastOnWhite(rgb) < target; i++) rgb = rgb.map(v => v * 0.96)
+  return rgbToHex(rgb)
+}
+const toDisplayCat = c => ({
+  ...c,
+  baseColor: c.color,
+  baseDark:  c.dark,
+  color: darkenTo(c.color, 5),
+  dark:  darkenTo(c.dark || c.color, 7),
+})
+const toStoredCat = ({ baseColor, baseDark, ...c }) => ({ ...c, color: baseColor ?? c.color, dark: baseDark ?? c.dark })
+
+function useIsMobile() {
+  const query = '(max-width: 767px)'
+  const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const onChange = () => setMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return mobile
+}
+
+const MOBILE_SORT_OPTIONS = [
+  { value: 'manual',    label: 'My order' },
+  { value: 'date-desc', label: 'Newest first' },
+  { value: 'date-asc',  label: 'Oldest first' },
+  { value: 'starred',   label: 'Starred first' },
+]
+
 export default function App() {
   const swReg = useRef(null)
   const { needRefresh: [needRefresh], updateServiceWorker } = useRegisterSW({
@@ -184,7 +229,12 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [])
 
-  const [categories, setCategories] = useState([])
+  const [rawCategories, setCategories] = useState([])
+  const categories = useMemo(() => rawCategories.map(toDisplayCat), [rawCategories])
+  const isMobile = useIsMobile()
+  const [mobileHome, setMobileHome] = useState(true)
+  const [sortSheetOpen, setSortSheetOpen] = useState(false)
+  const [settingsOpenAdd, setSettingsOpenAdd] = useState(false)
   const [tasks, setTasks]           = useState([])
   const [loading, setLoading]       = useState(true)
   const [active, setActive]         = useState('general')
@@ -200,6 +250,8 @@ export default function App() {
   const [searchOpen, setSearchOpen]   = useState(false)
   const [dragActiveId, setDragActiveId] = useState(null)
   const [mobileAddOpen, setMobileAddOpen] = useState(false)
+  const [newSubtasks, setNewSubtasks]     = useState([])
+  const [subtaskDraft, setSubtaskDraft]   = useState('')
   const [kbOffset, setKbOffset]           = useState(0)
   const [clearingIds, setClearingIds] = useState(new Set())
   const clearingOrderMap              = useRef(new Map())
@@ -218,9 +270,6 @@ export default function App() {
   const [selectMode, setSelectMode]       = useState(false)
   const [selectBarClosing, setSelectBarClosing] = useState(false)
   const [movePicker, setMovePicker]       = useState(false)
-  const navScrollRef                       = useRef(null)
-  const [navCanScrollRight, setNavCanScrollRight] = useState(false)
-  const [navCanScrollLeft,  setNavCanScrollLeft]  = useState(false)
   const [completedOpen, setCompletedOpen]       = useState(false)
   const [completedClosing, setCompletedClosing] = useState(false)
   const closeCompleted = () => {
@@ -232,18 +281,6 @@ export default function App() {
   useEffect(() => { setDetailTaskId(null) }, [active])
   useEffect(() => { textRef.current = text }, [text])
 
-  useEffect(() => {
-    const el = navScrollRef.current
-    if (!el) return
-    const check = () => {
-      setNavCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
-      setNavCanScrollLeft(el.scrollLeft > 1)
-    }
-    check()
-    el.addEventListener('scroll', check, { passive: true })
-    window.addEventListener('resize', check, { passive: true })
-    return () => { el.removeEventListener('scroll', check); window.removeEventListener('resize', check) }
-  }, [categories])
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -261,10 +298,10 @@ export default function App() {
     return () => subscription.unsubscribe()
   }, [])
 
-  const showToast = (msg, type = 'error') => {
+  const showToast = (msg, type = 'error', action = null) => {
     clearTimeout(toastTimer.current)
-    setToast({ msg, type })
-    toastTimer.current = setTimeout(() => setToast(null), 4000)
+    setToast({ msg, type, action })
+    toastTimer.current = setTimeout(() => setToast(null), action ? 6000 : 4000)
   }
 
   useEffect(() => {
@@ -358,8 +395,8 @@ export default function App() {
   }, [user])
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(TouchSensor,   { activationConstraint: { delay: 200, tolerance: 8 } }),
+    useSensor(MouseSensor,   { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor,   { activationConstraint: { delay: 350, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
@@ -368,8 +405,8 @@ export default function App() {
   const isSearching  = search.trim().length > 0 && !isSettings
   const cat          = categories.find(c => c.id === active)
   const prevCat      = categories.find(c => c.id === prevActive)
-  const themeColor   = isStarred ? '#C4A93A' : (cat?.color ?? prevCat?.color ?? '#7C9A7E')
-  const themeDark    = isStarred ? '#8A7020' : (cat?.dark  ?? prevCat?.dark  ?? '#4A6B4C')
+  const themeColor   = isStarred ? '#B8860B' : (cat?.color ?? prevCat?.color ?? '#3F6B45')
+  const themeDark    = isStarred ? '#7A5C00' : (cat?.dark  ?? prevCat?.dark  ?? '#4A6B4C')
   const themeLight   = isStarred ? '#FBF6E3' : (cat?.light ?? prevCat?.light ?? '#EEF3EC')
   const starredTasks = tasks.filter(t => t.starred && !t.archived)
   const detailTask   = detailTaskId ? tasks.find(t => t.id === detailTaskId && !t.archived) : null
@@ -386,10 +423,26 @@ export default function App() {
     ? tasks.filter(t => !t.archived && t.text.toLowerCase().includes(search.toLowerCase()))
     : []
 
+  // Reset the add sheet's subtask drafts whenever it closes
+  useEffect(() => { if (!mobileAddOpen) { setNewSubtasks([]); setSubtaskDraft('') } }, [mobileAddOpen])
+  const addDraftSubtask = () => {
+    const t = subtaskDraft.trim()
+    if (!t) return
+    setNewSubtasks(p => [...p, t])
+    setSubtaskDraft('')
+  }
+
   const add = e => {
     e.preventDefault()
     if (!text.trim()) return
-    const newTask = { id: Date.now(), text: text.trim(), category: active, archived: false, starred: false, subtasks: [] }
+    const now = Date.now()
+    const subTexts = [...newSubtasks, subtaskDraft].map(t => t.trim()).filter(Boolean)
+    const newTask = {
+      id: now, text: text.trim(), category: active, archived: false, starred: false,
+      subtasks: subTexts.map((t, i) => ({ id: now + i + 1, text: t, done: false })),
+    }
+    setNewSubtasks([])
+    setSubtaskDraft('')
     const sortPos = -(tasks.filter(t => t.category === active && !t.archived).length + 1)
     setTasks(p => [newTask, ...p])
     setNewTaskId(newTask.id)
@@ -567,15 +620,15 @@ export default function App() {
   const createCat = ({ name, iconName, color, light, dark }) => {
     const id = name.toLowerCase().replace(/\s+/g, '-') + '-' + Date.now()
     const newCat = { id, name, iconName, color, light, dark, custom: true }
-    const prevCats = categories
+    const prevCats = rawCategories
     setCategories(p => [...p, newCat])
     supabase.from('categories').insert({ ...catToDb(newCat, categories.length), user_id: user.id })
-      .then(({ error }) => { if (error) { setCategories(prevCats); showToast('Failed to create category.') } })
+      .then(({ error }) => { if (error) { setCategories(prevCats); showToast('Failed to create list.') } })
     return id
   }
 
   const updateCategory = (id, updates) => {
-    const prevCats = categories
+    const prevCats = rawCategories
     setCategories(p => p.map(c => c.id === id ? { ...c, ...updates } : c))
     const dbUp = {}
     if (updates.name     !== undefined) dbUp.name      = updates.name
@@ -584,11 +637,11 @@ export default function App() {
     if (updates.light    !== undefined) dbUp.light     = updates.light
     if (updates.dark     !== undefined) dbUp.dark      = updates.dark
     supabase.from('categories').update(dbUp).eq('id', id)
-      .then(({ error }) => { if (error) { setCategories(prevCats); showToast('Failed to update category.') } })
+      .then(({ error }) => { if (error) { setCategories(prevCats); showToast('Failed to update list.') } })
   }
 
   const deleteCategory = id => {
-    const prevCats = categories
+    const prevCats = rawCategories
     const prevTasks = tasks
     setCategories(p => p.filter(c => c.id !== id))
     setTasks(p => p.filter(t => t.category !== id))
@@ -600,7 +653,7 @@ export default function App() {
   }
 
   const reorderCategories = newOrder => {
-    setCategories(newOrder)
+    setCategories(newOrder.map(toStoredCat))
     newOrder.forEach((c, i) =>
       supabase.from('categories').update({ sort_order: i }).eq('id', c.id)
         .then(({ error }) => { if (error) console.error('[supabase] reorder cat:', error) })
@@ -668,6 +721,8 @@ export default function App() {
     setSearch('')
     setSearchOpen(false)
     setMobileAddOpen(false)
+    setSortSheetOpen(false)
+    setSettingsOpenAdd(false)
     setText('')
     setSelectMode(false)
     setSelectBarClosing(false)
@@ -677,11 +732,48 @@ export default function App() {
 
   const allNavItems = [...categories]
 
+  // ── Mobile navigation (Lists home + tab bar) ──
+  const isListsHome  = isMobile && mobileHome && !isSettings && !isStarred && !searchOpen && !!cat
+  const listsTabOn   = !isSettings && !isStarred && !searchOpen
+  const archivedHere = tasks.filter(t => t.category === active && t.archived).length
+
+  const goListsHome = () => {
+    if (isSettings || isStarred) {
+      const last = localStorage.getItem('todo-last-active')
+      const id = categories.find(c => c.id === last) ? last : categories[0]?.id
+      if (id) navTo(id)
+    } else {
+      setSearch(''); setSearchOpen(false); setMobileAddOpen(false); setText('')
+      setSelectMode(false); setSelectedIds(new Set())
+    }
+    setNavDir('left')
+    setViewKey(k => k + 1)
+    setMobileHome(true)
+  }
+  const openListFromHome = id => {
+    navTo(id)
+    setNavDir('right')
+    setMobileHome(false)
+  }
+  const openSearch = () => {
+    if (searchOpen) return
+    if (isSettings) navTo(prevActive)
+    setSearchOpen(true)
+  }
+  const closeSearch = () => { setSearch(''); setSearchOpen(false) }
+
+  // One-tap completion on mobile shows an Undo bar
+  const archiveTask = id => {
+    const t = tasks.find(x => x.id === id)
+    archive(id)
+    if (isMobile && t) showToast(`Done: ${t.text}`, 'success', { label: 'Undo', onClick: () => restore(id) })
+  }
+
   if (authLoading || (user && loading)) return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--bg-base)]" style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
       <div className="flex flex-col items-center gap-3">
         <div className="w-10 h-10 rounded-2xl bg-[#EEF3EC] flex items-center justify-center animate-pulse">
-          <ClipboardList size={20} style={{ color: '#7C9A7E' }} strokeWidth={1.75} />
+          <ClipboardList size={20} style={{ color: '#3F6B45' }} strokeWidth={1.75} />
         </div>
         <p className="text-[13px] text-[var(--text-3)]">Loading…</p>
       </div>
@@ -696,7 +788,7 @@ export default function App() {
       {/* ════════ DESKTOP SIDEBAR ════════ */}
       <aside className="hidden md:flex w-60 shrink-0 flex-col bg-[var(--bg-nav)] border-r border-[var(--border-nav)]">
         <div className="px-5 pt-7 pb-4">
-          <h1 className="text-xs font-semibold tracking-widest text-[#7C9A7E] uppercase">My Lists</h1>
+          <h1 className="text-xs font-semibold tracking-widest text-[#3F6B45] uppercase">My Lists</h1>
         </div>
 
         <nav className="flex-1 px-2.5 space-y-0.5 overflow-y-auto pb-2">
@@ -725,12 +817,12 @@ export default function App() {
           <button
             onClick={() => navTo('starred')}
             className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-all"
-            style={isStarred ? { backgroundColor: '#C4A93A22', color: '#8A7020' } : { color: 'var(--text-2)' }}
+            style={isStarred ? { backgroundColor: '#B8860B22', color: '#7A5C00' } : { color: 'var(--text-2)' }}
           >
-            <Star size={16} fill={isStarred ? 'currentColor' : 'none'} style={{ color: isStarred ? '#C4A93A' : 'var(--text-3)', flexShrink: 0 }} />
+            <Star size={16} fill={isStarred ? 'currentColor' : 'none'} style={{ color: isStarred ? '#B8860B' : 'var(--text-3)', flexShrink: 0 }} />
             <span className={`flex-1 text-[13px] ${isStarred ? 'font-semibold' : 'font-medium'}`}>Starred</span>
             {starredTasks.length > 0 && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ backgroundColor: '#C4A93A' }}>{starredTasks.length}</span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ backgroundColor: '#8A6500' }}>{starredTasks.length}</span>
             )}
           </button>
         </div>
@@ -764,62 +856,63 @@ export default function App() {
       {/* ════════ MAIN CONTENT ════════ */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         <main id="main-scroll" className="flex-1 overflow-y-auto">
-        <div key={viewKey} className={`${navDir === 'right' ? 'slide-from-right' : navDir === 'left' ? 'slide-from-left' : 'view-enter'} px-4 md:px-10 pt-5 md:pt-8 pb-36 md:pb-10 max-w-xl mx-auto md:mx-0`}>
+        <div key={viewKey} className={`${navDir === 'right' ? 'slide-from-right' : navDir === 'left' ? 'slide-from-left' : 'view-enter'} px-4 md:px-10 pt-5 md:pt-8 pb-44 md:pb-10 max-w-xl mx-auto md:mx-0`}>
+
+          {/* Mobile: Lists home */}
+          {isListsHome && (
+            <MobileHome
+              categories={categories}
+              tasks={tasks}
+              onOpen={openListFromHome}
+              onNewList={() => { navTo('settings'); setSettingsOpenAdd(true) }}
+            />
+          )}
 
           {/* Mobile header */}
-          <div className="flex items-center justify-between mb-4 md:hidden">
-            {/* Left: current view title */}
-            {cat && !isSettings && !isSearching ? (
-              <div className="flex items-center gap-2 min-w-0 flex-1 mr-3">
-                <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: cat.light }}>
-                  <CatIcon cat={cat} size={16} style={{ color: cat.color }} />
+          {!isListsHome && (
+            <div className="md:hidden mb-4">
+              {cat && !isSettings && !searchOpen ? (
+                <>
+                  <div className="flex items-center justify-between mb-3.5">
+                    <button
+                      onClick={goListsHome}
+                      className="h-12 pl-2 pr-4 rounded-full bg-[var(--accent-tint)] flex items-center gap-1 text-[17px] font-semibold text-[var(--text-1)] active:scale-95 transition-transform"
+                      style={{ touchAction: 'manipulation' }}
+                    >
+                      <ChevronLeft size={24} strokeWidth={2.4} className="text-[var(--accent-dark)]" />
+                      Lists
+                    </button>
+                    <button
+                      onClick={() => setSortSheetOpen(true)}
+                      className="h-12 pl-3.5 pr-4 rounded-full border-[1.5px] border-[var(--border-inp)] bg-[var(--bg-surface)] flex items-center gap-2 text-[17px] font-semibold text-[var(--text-1)] active:scale-95 transition-transform"
+                      style={{ touchAction: 'manipulation' }}
+                    >
+                      <ArrowUpDown size={20} strokeWidth={2.2} style={{ color: cat.color }} />
+                      Sort
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="w-[52px] h-[52px] rounded-[14px] flex items-center justify-center shrink-0" style={{ backgroundColor: cat.light }}>
+                      <CatIcon cat={cat} size={26} strokeWidth={2} style={{ color: cat.color }} />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-[30px] font-bold leading-tight tracking-tight truncate text-[var(--text-1)]">{cat.name}</h2>
+                      <p className="text-[17px] text-[var(--text-3)] mt-0.5">{activeTasks.length} to do · {archivedHere} done</p>
+                    </div>
+                  </div>
+                </>
+              ) : isSettings ? (
+                <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Settings</h2>
+              ) : searchOpen ? (
+                <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Search</h2>
+              ) : isStarred ? (
+                <div>
+                  <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Starred</h2>
+                  <p className="text-[17px] text-[var(--text-3)] mt-0.5">{starredTasks.length} important task{starredTasks.length !== 1 ? 's' : ''}</p>
                 </div>
-                <div className="min-w-0">
-                  <h2 className="text-[28px] font-semibold leading-tight truncate" style={{ color: cat.dark }}>{cat.name}</h2>
-                  <p className="text-[12px] leading-none mt-0.5" style={{ color: cat.color }}>{activeTasks.length} remaining</p>
-                </div>
-              </div>
-            ) : isSettings ? (
-              <h2 className="text-[28px] font-semibold text-[var(--text-1)]">Settings</h2>
-            ) : isStarred ? (
-              <h2 className="text-[28px] font-semibold" style={{ color: '#8A7020' }}>Starred</h2>
-            ) : <div />}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => {
-                  if (searchOpen) { setSearch(''); setSearchOpen(false) }
-                  else { if (isSettings) navTo(prevActive); setSearchOpen(true) }
-                }}
-                className="w-10 h-10 flex items-center justify-center rounded-xl transition-all active:scale-90"
-                style={searchOpen
-                  ? { backgroundColor: themeColor, color: 'white' }
-                  : { backgroundColor: themeLight, color: themeColor }}
-              >
-                <Search size={18} strokeWidth={searchOpen ? 2.2 : 1.75} />
-              </button>
-              <button
-                onClick={() => navTo('starred')}
-                className="w-10 h-10 flex items-center justify-center rounded-xl transition-all active:scale-90 relative"
-                style={isStarred
-                  ? { backgroundColor: '#C4A93A', color: 'white' }
-                  : { backgroundColor: themeLight, color: themeColor }}
-              >
-                <Star size={18} fill={isStarred ? 'currentColor' : 'none'} strokeWidth={isStarred ? 2.2 : 1.75} />
-                {starredTasks.length > 0 && !isStarred && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#C4A93A]" />
-                )}
-              </button>
-              <button
-                onClick={() => navTo('settings')}
-                className="w-10 h-10 flex items-center justify-center rounded-xl transition-all active:scale-90"
-                style={isSettings
-                  ? { backgroundColor: themeColor, color: 'white' }
-                  : { backgroundColor: themeLight, color: themeColor }}
-              >
-                <Settings size={20} strokeWidth={isSettings ? 2.2 : 1.75} />
-              </button>
+              ) : null}
             </div>
-          </div>
+          )}
 
           {/* Settings page */}
           {isSettings && (
@@ -836,29 +929,31 @@ export default function App() {
               onSignOut={() => supabase.auth.signOut()}
               clearingIds={clearingIds}
               clearingOrderMap={clearingOrderMap}
+              initialShowAdd={settingsOpenAdd}
             />
           )}
 
           {/* Search input — visible when searchOpen and not on Settings */}
           {!isSettings && searchOpen && (
             <div className="mb-5 relative field-expand">
-              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]" />
+              <Search size={isMobile ? 20 : 15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]" />
               <input
                 autoFocus
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Escape') { setSearch(''); setSearchOpen(false) } }}
                 placeholder="Search all tasks…"
-                className="w-full pl-10 pr-9 py-3 rounded-xl bg-[var(--bg-surface)] border text-[var(--text-1)] placeholder-[var(--text-5)] outline-none shadow-sm transition-all"
-                style={{ borderColor: isSearching ? '#7C9A7EBB' : 'var(--border-inp)', fontSize: 16 }}
-                onFocus={e => (e.target.style.borderColor = '#7C9A7EBB')}
-                onBlur={e  => (e.target.style.borderColor = isSearching ? '#7C9A7EBB' : 'var(--border-inp)')}
+                className="w-full pl-11 md:pl-10 pr-12 md:pr-9 h-14 md:h-auto md:py-3 rounded-2xl md:rounded-xl bg-[var(--bg-surface)] border-[1.5px] md:border text-[18px] md:text-[16px] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none shadow-sm transition-all"
+                style={{ borderColor: isSearching ? '#3F6B45BB' : 'var(--border-inp)' }}
+                onFocus={e => (e.target.style.borderColor = '#3F6B45BB')}
+                onBlur={e  => (e.target.style.borderColor = isSearching ? '#3F6B45BB' : 'var(--border-inp)')}
               />
               <button
-                onClick={() => { setSearch(''); setSearchOpen(false) }}
-                className="absolute right-0 top-0 w-11 h-full flex items-center justify-center text-[var(--text-3)] hover:text-[var(--text-2)]"
+                onClick={closeSearch}
+                aria-label="Close search"
+                className="absolute right-0 top-0 w-12 md:w-11 h-full flex items-center justify-center text-[var(--text-3)] hover:text-[var(--text-2)]"
               >
-                <X size={16} />
+                <X size={isMobile ? 22 : 16} />
               </button>
             </div>
           )}
@@ -867,16 +962,16 @@ export default function App() {
           {isSearching && (
             <>
               <div className="mb-4">
-                <h2 className="text-lg font-semibold text-[var(--text-med)]">"{search}"</h2>
-                <p className="text-xs text-[var(--text-3)] mt-0.5">{searchResults.length} task{searchResults.length !== 1 ? 's' : ''} found</p>
+                <h2 className="text-[20px] md:text-lg font-semibold text-[var(--text-med)]">"{search}"</h2>
+                <p className="text-[16px] md:text-xs text-[var(--text-3)] mt-0.5">{searchResults.length} task{searchResults.length !== 1 ? 's' : ''} found</p>
               </div>
               {searchResults.length === 0
                 ? <div className="text-center py-14">
                     <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-3 bg-[var(--bg-subtle)]">
                       <Search size={26} className="text-[var(--text-4)]" />
                     </div>
-                    <p className="text-sm font-medium text-[var(--text-3)]">No results</p>
-                    <p className="text-[13px] text-[var(--text-4)] mt-1">Try a different search term.</p>
+                    <p className="text-[18px] md:text-sm font-medium text-[var(--text-2)] md:text-[var(--text-3)]">No results</p>
+                    <p className="text-[16px] md:text-[13px] text-[var(--text-3)] md:text-[var(--text-4)] mt-1">Try a different search term.</p>
                   </div>
                 : (
                   <div className="space-y-2">
@@ -889,7 +984,7 @@ export default function App() {
                           isEditing={editingId === t.id} editText={editText}
                           onEditChange={setEditText} onStartEdit={startEdit}
                           onSaveEdit={saveEdit} onCancelEdit={cancelEdit}
-                          onArchive={archive} onDelete={remove}
+                          onArchive={archiveTask} onDelete={remove}
                           onToggleStar={toggleStar} onRenameTask={renameTask}
                         />
                       )
@@ -904,19 +999,19 @@ export default function App() {
           {!isSearching && isStarred && (
             <>
               <div className="hidden md:flex items-center gap-2.5 mb-6">
-                <Star size={22} style={{ color: '#C4A93A' }} strokeWidth={1.75} />
+                <Star size={22} style={{ color: '#B8860B' }} strokeWidth={1.75} />
                 <div>
-                  <h2 className="text-xl font-semibold" style={{ color: '#8A7020' }}>Starred</h2>
+                  <h2 className="text-xl font-semibold" style={{ color: '#7A5C00' }}>Starred</h2>
                   <p className="text-xs text-[var(--text-3)] mt-0.5">{starredTasks.length} starred</p>
                 </div>
               </div>
               {starredTasks.length === 0
                 ? <div className="text-center py-14">
                     <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-3 bg-[var(--bg-starred)]">
-                      <Star size={28} style={{ color: '#C4A93A', opacity: 0.6 }} />
+                      <Star size={28} style={{ color: '#B8860B', opacity: 0.6 }} />
                     </div>
-                    <p className="text-sm font-medium text-[var(--text-3)]">No starred tasks</p>
-                    <p className="text-[13px] text-[var(--text-4)] mt-1">Tap the ★ on any task to star it.</p>
+                    <p className="text-[18px] md:text-sm font-medium text-[var(--text-2)] md:text-[var(--text-3)]">No starred tasks</p>
+                    <p className="text-[16px] md:text-[13px] text-[var(--text-3)] md:text-[var(--text-4)] mt-1">Tap the ★ on any task to star it.</p>
                   </div>
                 : categories.map(c => {
                     const items = starredTasks.filter(t => t.category === c.id)
@@ -924,17 +1019,17 @@ export default function App() {
                     return (
                       <div key={c.id} className="mb-5">
                         <div className="flex items-center gap-1.5 mb-2">
-                          <CatIcon cat={c} size={13} style={{ color: c.color }} />
-                          <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: c.color }}>{c.name}</span>
+                          <CatIcon cat={c} size={isMobile ? 18 : 13} style={{ color: c.color }} />
+                          <span className="text-[16px] md:text-[11px] font-semibold md:uppercase md:tracking-wider" style={{ color: c.color }}>{c.name}</span>
                         </div>
                         <div className="space-y-2">
                           {items.map(t => (
                             <SearchRow
-                              key={t.id} task={t} cat={c}
+                              key={t.id} task={t} cat={c} showList={false}
                               isEditing={editingId === t.id} editText={editText}
                               onEditChange={setEditText} onStartEdit={startEdit}
                               onSaveEdit={saveEdit} onCancelEdit={cancelEdit}
-                              onArchive={archive} onDelete={remove}
+                              onArchive={archiveTask} onDelete={remove}
                               onToggleStar={toggleStar} onRenameTask={renameTask}
                             />
                           ))}
@@ -947,7 +1042,7 @@ export default function App() {
           )}
 
           {/* ── Category View ── */}
-          {!isSearching && !isStarred && cat && (
+          {!isSearching && !isStarred && cat && !isListsHome && (
             <>
               <div className="hidden md:flex items-center gap-3 mb-5">
                 <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: cat.light }}>
@@ -973,8 +1068,8 @@ export default function App() {
                 />
               </form>
 
-              {/* Sort + Select controls */}
-              <div className="flex items-center justify-between mb-3">
+              {/* Sort + Select controls (desktop; mobile uses the Sort sheet) */}
+              <div className="hidden md:flex items-center justify-between mb-3">
                 <div className="flex items-center gap-1 flex-wrap">
                   {[
                     { value: 'manual',     label: 'Manual' },
@@ -1012,14 +1107,14 @@ export default function App() {
                   </div>
                   {tasks.filter(t => t.category === active && t.archived).length > 0 ? (
                     <>
-                      <p className="text-sm font-medium text-[var(--text-3)]">All done!</p>
-                      <p className="text-[13px] text-[var(--text-4)] mt-1">Scroll down to see completed tasks.</p>
+                      <p className="text-[18px] md:text-sm font-medium text-[var(--text-2)] md:text-[var(--text-3)]">All done!</p>
+                      <p className="text-[16px] md:text-[13px] text-[var(--text-3)] md:text-[var(--text-4)] mt-1">Scroll down to see completed tasks.</p>
                     </>
                   ) : (
                     <>
-                      <p className="text-sm font-medium text-[var(--text-3)]">Nothing here yet</p>
-                      <p className="text-[13px] text-[var(--text-4)] mt-1">
-                        <span className="md:hidden">Tap + below to add your first task.</span>
+                      <p className="text-[18px] md:text-sm font-medium text-[var(--text-2)] md:text-[var(--text-3)]">Nothing here yet</p>
+                      <p className="text-[16px] md:text-[13px] text-[var(--text-3)] md:text-[var(--text-4)] mt-1">
+                        <span className="md:hidden">Tap “Add a task” below to add your first task.</span>
                         <span className="hidden md:inline">Add a task using the field above.</span>
                       </p>
                     </>
@@ -1034,7 +1129,7 @@ export default function App() {
                   onDragEnd={handleDragEnd}
                 >
                   <SortableContext items={displayTasks.map(t => t.id)} strategy={verticalListSortingStrategy}>
-                    <div className="space-y-2">
+                    <div className="space-y-2.5 md:space-y-2">
                       {displayTasks.map((t, i) => (
                         <SortableTaskRow
                           key={t.id} task={t} cat={cat}
@@ -1042,7 +1137,7 @@ export default function App() {
                           isEditing={editingId === t.id} editText={editText}
                           onEditChange={setEditText} onStartEdit={startEdit}
                           onSaveEdit={saveEdit} onCancelEdit={cancelEdit}
-                          onArchive={archive} onDelete={remove} onToggleStar={toggleStar} onRenameTask={renameTask}
+                          onArchive={archiveTask} onDelete={remove} onToggleStar={toggleStar} onRenameTask={renameTask}
                           onAddSubtask={addSubtask} onToggleSubtask={toggleSubtask} onRemoveSubtask={removeSubtask} onEditSubtask={editSubtask}
                           selectMode={selectMode} isSelected={selectedIds.has(t.id)} onToggleSelect={toggleSelect}
                           onOpenDetail={id => setDetailTaskId(id)} isDetailOpen={detailTaskId === t.id}
@@ -1069,7 +1164,7 @@ export default function App() {
                   </DragOverlay>
                 </DndContext>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5 md:space-y-2">
                   {displayTasks.map((t, i) => (
                     <PlainTaskRow
                       key={t.id} task={t} cat={cat}
@@ -1077,7 +1172,7 @@ export default function App() {
                       isEditing={editingId === t.id} editText={editText}
                       onEditChange={setEditText} onStartEdit={startEdit}
                       onSaveEdit={saveEdit} onCancelEdit={cancelEdit}
-                      onArchive={archive} onDelete={remove} onToggleStar={toggleStar} onRenameTask={renameTask}
+                      onArchive={archiveTask} onDelete={remove} onToggleStar={toggleStar} onRenameTask={renameTask}
                       onAddSubtask={addSubtask} onToggleSubtask={toggleSubtask} onRemoveSubtask={removeSubtask} onEditSubtask={editSubtask}
                       selectMode={selectMode} isSelected={selectedIds.has(t.id)} onToggleSelect={toggleSelect}
                       onOpenDetail={id => setDetailTaskId(id)} isDetailOpen={detailTaskId === t.id}
@@ -1091,9 +1186,26 @@ export default function App() {
                 const catArchived = tasks.filter(t => t.archived && t.category === active)
                 if (!catArchived.length) return null
                 return (
-                  <div className="mt-5">
-                    <div className="flex items-center gap-2 mb-2">
-                      <div className="flex-1 h-px bg-[#E8EEE7]" />
+                  <div className="mt-3 md:mt-5">
+                    <div className="md:hidden flex gap-2 mb-2.5">
+                      <button
+                        onClick={() => { if (completedOpen || completedClosing) closeCompleted(); else setCompletedOpen(true) }}
+                        className="flex-1 h-[52px] rounded-[14px] border-[1.5px] border-dashed border-[var(--border-inp)] text-[17px] font-semibold text-[var(--accent-dark)] flex items-center justify-center gap-2 active:bg-[var(--bg-subtle)]"
+                        style={{ touchAction: 'manipulation' }}
+                      >
+                        {completedOpen ? 'Hide' : 'Show'} {catArchived.length} completed
+                        <ChevronDown size={20} strokeWidth={2.4} style={{ transform: completedOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+                      </button>
+                      {completedOpen && (
+                        <button
+                          onClick={() => startClearArchive(active)}
+                          className="h-[52px] px-4 rounded-[14px] bg-rose-50 text-[#B42318] text-[17px] font-semibold"
+                          style={{ touchAction: 'manipulation' }}
+                        >Clear all</button>
+                      )}
+                    </div>
+                    <div className="hidden md:flex items-center gap-2 mb-2">
+                      <div className="flex-1 h-px bg-[#D3DDD2]" />
                       <button
                         onClick={() => { if (completedOpen || completedClosing) closeCompleted(); else setCompletedOpen(true) }}
                         className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-3)] hover:text-[var(--text-2)] transition-colors py-1 px-2 rounded-lg hover:bg-[var(--bg-subtle)]"
@@ -1104,12 +1216,12 @@ export default function App() {
                       {completedOpen && (
                         <button
                           onClick={() => startClearArchive(active)}
-                          className="text-[11px] text-[#CABFB5] hover:text-rose-400 px-2 py-1 transition-colors"
+                          className="text-[11px] text-[#5E6B60] hover:text-[#B42318] px-2 py-1 transition-colors"
                         >
                           Clear
                         </button>
                       )}
-                      <div className="flex-1 h-px bg-[#E8EEE7]" />
+                      <div className="flex-1 h-px bg-[#D3DDD2]" />
                     </div>
                     {(completedOpen || completedClosing) && (
                       <div className={`space-y-2 ${completedClosing ? 'completed-section-out' : 'completed-section-in'}`}>
@@ -1151,18 +1263,18 @@ export default function App() {
       {(selectMode || selectBarClosing) && cat && (
         <div className={`fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-surface)] border-t border-[var(--border)] shadow-lg md:left-60 bulk-bar ${selectBarClosing ? 'bulk-bar-out' : 'bulk-bar-in'}`}>
           <div className="flex flex-col items-center gap-2 px-4 pt-3 max-w-xl mx-auto w-full">
-            <span className="text-[13px] font-semibold text-[var(--text-1)]">
+            <span className="text-[18px] md:text-[13px] font-semibold text-[var(--text-1)]">
               {selectedIds.size > 0 ? `${selectedIds.size} selected` : 'Tap tasks to select'}
             </span>
             <div className="flex items-center justify-center gap-2 w-full">
               {selectedIds.size > 0 && (
                 <div className="flex items-center gap-2 bulk-actions-in">
-                  <button onClick={() => bulkArchive(selectedIds)} className="px-3 py-2 rounded-xl text-[12px] font-semibold text-white shadow-sm" style={{ backgroundColor: cat.color }}>Complete</button>
-                  <button onClick={() => setMovePicker(true)} className="px-3 py-2 rounded-xl text-[12px] font-semibold bg-[#EEF3EC] text-[var(--text-1)]">Move</button>
-                  <button onClick={() => bulkRemove(selectedIds)} className="px-3 py-2 rounded-xl text-[12px] font-semibold bg-rose-50 text-rose-500 flex items-center gap-1"><Trash2 size={12} />Delete</button>
+                  <button onClick={() => bulkArchive(selectedIds)} className="px-4 h-12 md:h-auto md:px-3 md:py-2 rounded-xl text-[17px] md:text-[12px] font-semibold text-white shadow-sm" style={{ backgroundColor: cat.color }}>Complete</button>
+                  <button onClick={() => setMovePicker(true)} className="px-4 h-12 md:h-auto md:px-3 md:py-2 rounded-xl text-[17px] md:text-[12px] font-semibold bg-[#EEF3EC] text-[var(--text-1)]">Move</button>
+                  <button onClick={() => bulkRemove(selectedIds)} className="px-4 h-12 md:h-auto md:px-3 md:py-2 rounded-xl text-[17px] md:text-[12px] font-semibold bg-rose-50 text-[#B42318] flex items-center gap-1"><Trash2 size={isMobile ? 18 : 12} />Delete</button>
                 </div>
               )}
-              <button onClick={exitSelectMode} className="px-3 py-2 text-[12px] font-medium text-[var(--text-3)]">Cancel</button>
+              <button onClick={exitSelectMode} className="px-4 h-12 md:h-auto md:px-3 md:py-2 text-[17px] md:text-[12px] font-semibold md:font-medium text-[var(--text-2)] md:text-[var(--text-3)]">Cancel</button>
             </div>
           </div>
         </div>
@@ -1173,30 +1285,72 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-4" style={{ backgroundColor: 'rgba(0,0,0,0.35)', backdropFilter: 'blur(2px)' }} onClick={() => setMovePicker(false)}>
           <div className="w-full max-w-sm bg-[var(--bg-surface)] rounded-2xl shadow-xl overflow-hidden view-enter" onClick={e => e.stopPropagation()}>
             <div className="px-5 pt-5 pb-3">
-              <p className="text-[15px] font-semibold text-[var(--text-1)]">Move {selectedIds.size} task{selectedIds.size !== 1 ? 's' : ''} to…</p>
+              <p className="text-[20px] md:text-[15px] font-bold md:font-semibold text-[var(--text-1)]">Move {selectedIds.size} task{selectedIds.size !== 1 ? 's' : ''} to…</p>
             </div>
             {categories.filter(c => c.id !== active).map(c => (
               <button key={c.id} onClick={() => bulkMove(selectedIds, c.id)} className="w-full flex items-center gap-3 px-5 py-3.5 hover:bg-[var(--bg-base)] transition-colors border-t border-[var(--border-mod)]">
                 <div className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ backgroundColor: c.light }}>
                   <CatIcon cat={c} size={16} style={{ color: c.color }} />
                 </div>
-                <span className="text-[14px] font-medium text-[var(--text-1)]">{c.name}</span>
+                <span className="text-[18px] md:text-[14px] font-medium text-[var(--text-1)]">{c.name}</span>
               </button>
             ))}
-            <button onClick={() => setMovePicker(false)} className="w-full py-4 text-[13px] font-medium text-[var(--text-3)] border-t border-[var(--border-mod)]">Cancel</button>
+            <button onClick={() => setMovePicker(false)} className="w-full py-4 text-[18px] md:text-[13px] font-semibold md:font-medium text-[var(--text-2)] md:text-[var(--text-3)] border-t border-[var(--border-mod)]">Cancel</button>
           </div>
         </div>
       )}
 
-      {/* ════════ MOBILE FAB ════════ */}
-      {cat && !selectMode && (
+      {/* ════════ MOBILE ADD BAR ════════ */}
+      {cat && !selectMode && !isListsHome && !searchOpen && (
         <button
           onClick={() => setMobileAddOpen(true)}
-          className="md:hidden fixed z-20 flex items-center justify-center w-14 h-14 rounded-full shadow-lg active:scale-90 transition-transform"
-          style={{ backgroundColor: cat.color, bottom: 'calc(env(safe-area-inset-bottom) + 120px)', right: '20px' }}
+          className="md:hidden fixed z-20 left-5 right-5 h-14 rounded-2xl flex items-center justify-center gap-2.5 text-white text-[18px] font-semibold shadow-lg active:scale-[0.98] transition-transform"
+          style={{ backgroundColor: cat.color, bottom: 'calc(env(safe-area-inset-bottom) + 96px)', touchAction: 'manipulation' }}
         >
-          <Plus size={24} className="text-white" />
+          <Plus size={24} strokeWidth={2.6} />
+          Add a task
         </button>
+      )}
+
+      {/* ════════ MOBILE SORT SHEET ════════ */}
+      {sortSheetOpen && cat && (
+        <div className="md:hidden fixed inset-0 z-50" onClick={() => setSortSheetOpen(false)}>
+          <div className="absolute inset-0 bg-black/40" />
+          <div
+            role="dialog" aria-label={`Sort ${cat.name}`}
+            className="absolute inset-x-0 bottom-0 bg-[var(--bg-surface)] rounded-t-3xl px-5 pt-2.5 shadow-xl sheet-up"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex justify-center"><div className="w-11 h-1.5 rounded-full bg-[#8FA390]" /></div>
+            <h2 className="text-[22px] font-bold text-[var(--text-1)] mt-3 mb-1">Sort {cat.name}</h2>
+            {MOBILE_SORT_OPTIONS.map(opt => (
+              <button
+                key={opt.value}
+                onClick={() => { updateSort(active, opt.value); setSortSheetOpen(false) }}
+                className="w-full h-16 flex items-center gap-4 px-1 text-left text-[18px] border-t first:border-t-0 border-[var(--border-sub)] active:bg-[var(--bg-hover)]"
+                style={{ touchAction: 'manipulation' }}
+              >
+                <span className={`flex-1 ${currentSort === opt.value ? 'font-bold text-[var(--text-1)]' : 'font-medium text-[var(--text-2)]'}`}>{opt.label}</span>
+                {currentSort === opt.value && <Check size={26} strokeWidth={2.8} style={{ color: cat.color }} />}
+              </button>
+            ))}
+            <p className="text-[15px] text-[var(--text-3)] px-1 pb-2">In “My order”, press and hold a task to drag it.</p>
+            <button
+              onClick={() => { setSortSheetOpen(false); setSelectMode(true); setSelectedIds(new Set()) }}
+              className="w-full mt-2 h-14 rounded-2xl bg-[var(--accent-tint)] text-[18px] font-semibold text-[var(--text-1)] flex items-center justify-center gap-2.5"
+              style={{ touchAction: 'manipulation' }}
+            >
+              <ListChecks size={22} strokeWidth={2.2} className="text-[var(--accent-dark)]" />
+              Select several tasks
+            </button>
+            <button
+              onClick={() => setSortSheetOpen(false)}
+              className="w-full mt-2.5 h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)]"
+              style={{ touchAction: 'manipulation' }}
+            >Cancel</button>
+          </div>
+        </div>
       )}
 
       {/* ════════ MOBILE ADD SHEET ════════ */}
@@ -1210,42 +1364,107 @@ export default function App() {
             className="absolute inset-x-0 bg-[var(--bg-surface)] rounded-t-2xl border-t border-[var(--border)] sheet-up"
             style={{
               bottom: kbOffset,
+              maxHeight: `calc(100dvh - ${kbOffset}px - 24px)`,
+              overflowY: 'auto',
               paddingBottom: kbOffset > 0 ? '20px' : 'calc(env(safe-area-inset-bottom) + 20px)',
             }}
             onClick={e => e.stopPropagation()}
           >
             {/* Drag handle */}
             <div className="flex justify-center pt-3 pb-2">
-              <div className="w-10 h-1 rounded-full bg-[#D0DDD0]" />
+              <div className="w-10 h-1 rounded-full bg-[#8FA390]" />
             </div>
 
             {/* Header row */}
-            <div className="flex items-center gap-2.5 px-4 pb-3">
-              <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: cat.light }}>
-                <CatIcon cat={cat} size={14} style={{ color: cat.color }} />
+            <div className="flex items-center gap-3 px-4 pb-3">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: cat.light }}>
+                <CatIcon cat={cat} size={20} strokeWidth={2} style={{ color: cat.color }} />
               </div>
-              <span className="flex-1 text-[14px] font-semibold" style={{ color: cat.dark }}>{cat.name}</span>
+              <span className="flex-1 text-[19px] font-bold text-[var(--text-1)]">New task in {cat.name}</span>
               <button
                 type="button"
                 onClick={() => { setMobileAddOpen(false); setText('') }}
-                className="text-[14px] font-medium text-[var(--text-3)] active:opacity-60 px-1"
+                className="h-12 px-3 text-[17px] font-semibold text-[var(--accent-dark)] active:opacity-60"
               >Cancel</button>
             </div>
 
-            {/* Input */}
-            <form ref={mobileFormRef} onSubmit={e => { add(e); if (text.trim()) setMobileAddOpen(false) }} className="px-4">
-              <input
-                autoFocus
-                value={text}
-                onChange={e => setText(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Escape') { setText(''); setMobileAddOpen(false) } }}
-                placeholder="New task…"
-                enterKeyHint="go"
-                className="w-full px-4 py-3 rounded-xl border text-[var(--text-1)] placeholder-[var(--text-5)] outline-none shadow-sm transition-colors"
-                style={{ borderColor: 'var(--border-inp)', fontSize: 16 }}
-                onFocus={e => (e.target.style.borderColor = cat.color + 'BB')}
-                onBlur={e => (e.target.style.borderColor = 'var(--border-inp)')}
-              />
+            {/* Task + subtasks */}
+            <form ref={mobileFormRef} onSubmit={e => { add(e); if (text.trim()) setMobileAddOpen(false) }} className="px-4 flex flex-col">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[16px] font-bold text-[var(--text-1)]">Task</span>
+                <input
+                  autoFocus
+                  value={text}
+                  onChange={e => setText(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Escape') { setText(''); setMobileAddOpen(false) } }}
+                  placeholder="What do you need to do?"
+                  enterKeyHint="go"
+                  className="w-full px-4 h-14 rounded-2xl border-[1.5px] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none shadow-sm transition-colors"
+                  style={{ borderColor: 'var(--border-inp)', fontSize: 18 }}
+                  onFocus={e => (e.target.style.borderColor = cat.color)}
+                  onBlur={e => (e.target.style.borderColor = 'var(--border-inp)')}
+                />
+              </label>
+
+              <div className="mt-4 flex items-baseline justify-between">
+                <span className="text-[16px] font-bold text-[var(--text-1)]">Subtasks</span>
+                <span className="text-[15px] text-[var(--text-3)]">Optional</span>
+              </div>
+              {newSubtasks.length > 0 && (
+                <ul className="mt-1.5 rounded-[14px] border border-[var(--border)] overflow-hidden">
+                  {newSubtasks.map((st, idx) => (
+                    <li key={idx} className="flex items-center min-h-[52px] pl-3.5 border-b last:border-b-0 border-[var(--border-sub)] subtask-row-in">
+                      <span aria-hidden="true" className="w-[22px] h-[22px] rounded-full border-2 border-[var(--icon-dim)] shrink-0" />
+                      <span className="flex-1 min-w-0 ml-3 py-2 text-[17px] leading-snug text-[var(--text-1)] break-words">{st}</span>
+                      <button
+                        type="button"
+                        onPointerDown={e => e.preventDefault()}
+                        onClick={() => setNewSubtasks(p => p.filter((_, k) => k !== idx))}
+                        aria-label={`Remove “${st}”`}
+                        className="w-12 h-12 shrink-0 flex items-center justify-center text-[var(--text-3)] active:bg-[var(--bg-subtle)] rounded-xl"
+                        style={{ touchAction: 'manipulation' }}
+                      ><X size={20} strokeWidth={2.4} /></button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={subtaskDraft}
+                  onChange={e => setSubtaskDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') { e.preventDefault(); addDraftSubtask() }
+                    if (e.key === 'Escape') { setText(''); setMobileAddOpen(false) }
+                  }}
+                  placeholder="Add a subtask…"
+                  aria-label="New subtask"
+                  enterKeyHint="enter"
+                  className="flex-1 min-w-0 h-[52px] px-3.5 rounded-[14px] border-[1.5px] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none transition-colors"
+                  style={{ borderColor: 'var(--border-inp)', fontSize: 18 }}
+                  onFocus={e => (e.target.style.borderColor = cat.color)}
+                  onBlur={e => (e.target.style.borderColor = 'var(--border-inp)')}
+                />
+                <button
+                  type="button"
+                  onPointerDown={e => e.preventDefault()}
+                  onClick={addDraftSubtask}
+                  disabled={!subtaskDraft.trim()}
+                  aria-label="Add subtask"
+                  className="w-[52px] h-[52px] shrink-0 rounded-[14px] bg-[var(--accent-tint)] text-[var(--accent-dark)] flex items-center justify-center disabled:opacity-50"
+                  style={{ touchAction: 'manipulation' }}
+                ><Plus size={24} strokeWidth={2.8} /></button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={!text.trim()}
+                onPointerDown={e => e.preventDefault()}
+                className="mt-4 h-14 rounded-2xl text-white text-[18px] font-semibold flex items-center justify-center gap-2.5 disabled:opacity-50"
+                style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
+              >
+                <Plus size={24} strokeWidth={2.6} />
+                {(() => { const n = newSubtasks.length + (subtaskDraft.trim() ? 1 : 0); return n ? `Add task + ${n} subtask${n !== 1 ? 's' : ''}` : 'Add task' })()}
+              </button>
             </form>
           </div>
         </div>
@@ -1253,12 +1472,12 @@ export default function App() {
 
       {/* ════════ UPDATE BANNER ════════ */}
       {needRefresh && (
-        <div className="fixed bottom-36 md:bottom-auto md:top-4 left-4 right-4 md:left-auto md:right-5 md:w-80 z-50 view-enter">
-          <div className="bg-[#3D4A3E] text-white px-4 py-3 rounded-xl shadow-lg flex items-center justify-between gap-3">
-            <span className="text-[13px] font-semibold">Update available</span>
+        <div className="fixed banner-pos md:top-4 left-4 right-4 md:left-auto md:right-5 md:w-80 z-50 view-enter">
+          <div className="bg-[#1F2A20] text-white px-4 py-3 rounded-xl shadow-lg flex items-center justify-between gap-3">
+            <span className="text-[17px] md:text-[13px] font-semibold">Update available</span>
             <button
               onClick={() => updateServiceWorker(true)}
-              className="shrink-0 bg-[var(--bg-surface)] text-[var(--text-1)] text-[12px] font-semibold px-3 py-1.5 rounded-lg active:opacity-70 transition-opacity"
+              className="shrink-0 bg-[var(--bg-surface)] text-[var(--text-1)] text-[17px] md:text-[12px] font-semibold px-4 md:px-3 h-12 md:h-auto md:py-1.5 rounded-xl md:rounded-lg active:opacity-70 transition-opacity"
               style={{ touchAction: 'manipulation' }}
             >
               Update
@@ -1269,57 +1488,124 @@ export default function App() {
 
       {/* ════════ TOAST ════════ */}
       {toast && (
-        <div className="fixed bottom-24 md:bottom-5 left-4 right-4 md:left-auto md:right-5 md:w-80 z-50 view-enter">
-          <div className="bg-[#3D4A3E] text-white text-[13px] font-medium px-4 py-3 rounded-xl shadow-lg">
-            {toast.msg}
+        <div role="status" className="fixed toast-pos left-4 right-4 md:left-auto md:right-5 md:w-80 z-[35] md:z-50 view-enter">
+          <div className="bg-[#1F2A20] text-white px-4 md:px-4 py-2.5 md:py-3 rounded-2xl md:rounded-xl shadow-lg flex items-center gap-3 min-h-[64px] md:min-h-0">
+            {toast.action && <Check size={22} strokeWidth={3} className="md:hidden shrink-0 text-[#9FD3A6]" />}
+            <span className="flex-1 min-w-0 line-clamp-2 text-[17px] md:text-[13px] font-medium">{toast.msg}</span>
+            {toast.action && (
+              <button
+                onClick={() => { toast.action.onClick(); clearTimeout(toastTimer.current); setToast(null) }}
+                className="h-12 md:h-8 px-5 md:px-3 rounded-xl md:rounded-lg bg-[#E8C45A] text-[#1F2A20] text-[17px] md:text-[13px] font-bold shrink-0"
+                style={{ touchAction: 'manipulation' }}
+              >{toast.action.label}</button>
+            )}
           </div>
         </div>
       )}
 
-      {/* ════════ MOBILE BOTTOM NAV ════════ */}
+      {/* ════════ MOBILE TAB BAR ════════ */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-nav)] border-t border-[var(--border-nav)] z-10 flex"
-        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)', paddingTop: '14px', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}
+        aria-label="Main"
+        className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-surface)] border-t-[1.5px] border-[#C9CFC6] z-10 grid grid-cols-4"
+        style={{ paddingTop: 8, paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)', paddingLeft: 'max(6px, env(safe-area-inset-left))', paddingRight: 'max(6px, env(safe-area-inset-right))' }}
       >
-        <div className="relative flex-1 overflow-hidden">
-          <div ref={navScrollRef} className="flex overflow-x-auto no-scrollbar h-full">
-          {allNavItems.map(c => {
-            const count = c.id === 'archive'
-              ? archiveCount
-              : tasks.filter(t => t.category === c.id && !t.archived).length
-            const on = active === c.id && !isSearching
-            return (
-              <button
-                key={c.id}
-                onClick={() => navTo(c.id)}
-                className="flex flex-col items-center justify-center flex-1 min-w-[72px] pt-2 pb-2 px-2 relative transition-colors"
-                style={{ color: on ? c.color : 'var(--text-3)' }}
-              >
-                {on && <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full" style={{ backgroundColor: c.color }} />}
-                <CatIcon cat={c} size={24} strokeWidth={on ? 2 : 1.6} />
-                <span className="text-[11px] font-medium mt-1.5 leading-none max-w-[56px] truncate">{c.name}</span>
-                {count > 0 && (
-                  <span
-                    className="absolute top-2 right-1/2 translate-x-5 w-4 h-4 rounded-full text-white flex items-center justify-center font-bold"
-                    style={{ backgroundColor: c.color, fontSize: 9 }}
-                  >
-                    {count > 9 ? '9+' : count}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-          <div className="shrink-0 w-10" aria-hidden="true" />
-          </div>
-          {navCanScrollLeft  && <div className="pointer-events-none absolute left-0  top-0 bottom-0 w-10" style={{ background: 'linear-gradient(to left,  transparent, var(--bg-nav))' }} />}
-          {navCanScrollRight && <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-10" style={{ background: 'linear-gradient(to right, transparent, var(--bg-nav))' }} />}
-        </div>
+        {[
+          { id: 'lists',    label: 'Lists',    Icon: List,     on: listsTabOn,              onClick: goListsHome },
+          { id: 'starred',  label: 'Starred',  Icon: Star,     on: isStarred && !searchOpen, onClick: () => { if (isStarred) closeSearch(); else navTo('starred') } },
+          { id: 'search',   label: 'Search',   Icon: Search,   on: searchOpen,              onClick: openSearch },
+          { id: 'settings', label: 'Settings', Icon: Settings, on: isSettings,              onClick: () => { if (!isSettings) navTo('settings') } },
+        ].map(({ id, label, Icon, on, onClick }) => (
+          <button
+            key={id}
+            onClick={onClick}
+            aria-current={on ? 'page' : undefined}
+            className="h-[68px] flex flex-col items-center justify-center gap-1 active:scale-95 transition-transform"
+            style={{ color: on ? 'var(--text-1)' : 'var(--text-2)', touchAction: 'manipulation' }}
+          >
+            <span
+              className="w-16 h-[34px] rounded-full flex items-center justify-center transition-colors"
+              style={on ? { backgroundColor: '#DCE8DA', color: 'var(--accent-dark)' } : undefined}
+            >
+              <Icon size={26} strokeWidth={on ? 2.4 : 2.1} fill={id === 'starred' && on ? 'currentColor' : 'none'} />
+            </span>
+            <span className="text-[15px] font-bold leading-none">{label}</span>
+          </button>
+        ))}
       </nav>
     </div>
   )
 }
 
 // ── Confirm modal ─────────────────────────────────────────────────────────
+
+// ── Mobile Lists home ───────────────────────────────────────────────────────
+
+function MobileHome({ categories, tasks, onOpen, onNewList }) {
+  const now      = new Date()
+  const hour     = now.getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  const today    = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  const total    = tasks.filter(t => !t.archived).length
+  return (
+    <div className="md:hidden">
+      <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">{greeting}</h2>
+      <p className="text-[17px] text-[var(--text-3)] mt-1">{today} · {total} task{total !== 1 ? 's' : ''}</p>
+
+      <h3 className="text-[18px] font-bold text-[var(--text-1)] mt-6 mb-2.5">Your lists</h3>
+      <nav aria-label="Your lists" className="flex flex-col gap-2.5">
+        {categories.map(c => {
+          const n = tasks.filter(t => t.category === c.id && !t.archived).length
+          return (
+            <button
+              key={c.id}
+              onClick={() => onOpen(c.id)}
+              className="h-[76px] rounded-[18px] border border-[var(--border)] bg-[var(--bg-surface)] flex items-center gap-3.5 px-3.5 text-left shadow-sm active:scale-[0.98] transition-transform"
+              style={{ touchAction: 'manipulation' }}
+            >
+              <span className="w-[52px] h-[52px] rounded-[14px] flex items-center justify-center shrink-0" style={{ backgroundColor: c.light }}>
+                <CatIcon cat={c} size={26} strokeWidth={2} style={{ color: c.color }} />
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-[20px] font-bold text-[var(--text-1)] truncate">{c.name}</span>
+                <span className="block text-[16px] text-[var(--text-3)]">{n === 0 ? 'All done' : `${n} to do`}</span>
+              </span>
+              <ChevronRight size={24} strokeWidth={2.4} className="text-[var(--text-3)] shrink-0" />
+            </button>
+          )
+        })}
+      </nav>
+
+      <button
+        onClick={onNewList}
+        className="w-full mt-3 h-14 rounded-2xl border-[1.5px] border-dashed border-[var(--border-inp)] text-[18px] font-semibold text-[var(--accent-dark)] flex items-center justify-center gap-2 active:bg-[var(--bg-subtle)]"
+        style={{ touchAction: 'manipulation' }}
+      >
+        <Plus size={22} strokeWidth={2.6} />
+        New list
+      </button>
+    </div>
+  )
+}
+
+// ── Action sheet row (mobile) ───────────────────────────────────────────────
+
+function SheetRow({ icon: Icon, label, onClick, danger = false, tileStyle, fill = 'none', className = '' }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`w-full h-16 flex items-center gap-4 px-1 text-left text-[18px] border-t border-[var(--border-sub)] first:border-t-0 active:bg-[var(--bg-hover)] transition-colors ${danger ? 'font-semibold text-[#B42318]' : 'font-medium text-[var(--text-1)]'} ${className}`}
+      style={{ touchAction: 'manipulation' }}
+    >
+      <span
+        className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+        style={tileStyle ?? (danger ? { backgroundColor: '#FDECEA', color: '#B42318' } : { backgroundColor: 'var(--accent-tint)', color: 'var(--accent-dark)' })}
+      >
+        <Icon size={22} strokeWidth={2.2} fill={fill} />
+      </span>
+      {label}
+    </button>
+  )
+}
 
 function ConfirmModal({ message, onConfirm, onCancel }) {
   return (
@@ -1333,19 +1619,19 @@ function ConfirmModal({ message, onConfirm, onCancel }) {
         onClick={e => e.stopPropagation()}
       >
         <div className="px-5 pt-5 pb-4">
-          <p className="text-[15px] font-semibold text-[var(--text-1)] mb-1">Delete task?</p>
-          <p className="text-[13px] text-[var(--text-3)] leading-snug">"{message}"</p>
+          <p className="text-[20px] md:text-[15px] font-bold md:font-semibold text-[var(--text-1)] mb-1">Delete task?</p>
+          <p className="text-[17px] md:text-[13px] text-[var(--text-3)] leading-snug">"{message}"</p>
         </div>
         <div className="flex border-t border-[var(--border-mod)]">
           <button
             onClick={onCancel}
-            className="flex-1 py-3.5 text-[14px] font-medium text-[var(--text-3)] hover:bg-[var(--bg-base)] transition-colors border-r border-[var(--border-mod)]"
+            className="flex-1 py-4 md:py-3.5 text-[18px] md:text-[14px] font-semibold md:font-medium text-[var(--text-2)] hover:bg-[var(--bg-base)] transition-colors border-r border-[var(--border-mod)]"
           >
             Keep
           </button>
           <button
             onClick={onConfirm}
-            className="flex-1 py-3.5 text-[14px] font-semibold text-rose-500 hover:bg-rose-50 transition-colors"
+            className="flex-1 py-4 md:py-3.5 text-[18px] md:text-[14px] font-bold md:font-semibold text-[#B42318] hover:bg-rose-50 transition-colors"
           >
             Delete
           </button>
@@ -1472,10 +1758,10 @@ function TaskDetailPanel({ task, cat, onClose, onArchive, onDelete, onToggleStar
               <CheckCircle2 size={14} /> Mark done
             </button>
           )}
-          <button title={task.starred ? 'Unstar' : 'Star'} onClick={() => onToggleStar(task.id)} className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#C4A93A]' : 'text-[var(--icon-dim)] hover:text-[#C4A93A]'}`}>
+          <button title={task.starred ? 'Unstar' : 'Star'} onClick={() => onToggleStar(task.id)} className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#B8860B]' : 'text-[var(--icon-dim)] hover:text-[#B8860B]'}`}>
             <Star size={15} fill={task.starred ? 'currentColor' : 'none'} />
           </button>
-          <button title="Delete" onClick={() => setConfirmDelete(true)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 transition-colors">
+          <button title="Delete" onClick={() => setConfirmDelete(true)} className="w-8 h-8 flex items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#B42318] transition-colors">
             <Trash2 size={15} />
           </button>
         </div>
@@ -1516,10 +1802,10 @@ function TaskDetailPanel({ task, cat, onClose, onArchive, onDelete, onToggleStar
                   >{s.text}</span>
                 )}
                 <div className="flex items-center gap-0.5 opacity-0 group-hover/dp:opacity-100 transition-opacity shrink-0 mt-0.5">
-                  <button onClick={() => { setEditingSubId(s.id); setEditSubText(s.text) }} className="w-6 h-6 flex items-center justify-center rounded text-[#C8BEB4] hover:text-[#7C9A7E] transition-colors">
+                  <button onClick={() => { setEditingSubId(s.id); setEditSubText(s.text) }} className="w-6 h-6 flex items-center justify-center rounded text-[#5E6B60] hover:text-[#3F6B45] transition-colors">
                     <Pencil size={12} />
                   </button>
-                  <button onClick={() => onRemoveSubtask(task.id, s.id)} className="w-6 h-6 flex items-center justify-center rounded text-[#C8BEB4] hover:text-rose-400 transition-colors">
+                  <button onClick={() => onRemoveSubtask(task.id, s.id)} className="w-6 h-6 flex items-center justify-center rounded text-[#5E6B60] hover:text-[#B42318] transition-colors">
                     <X size={13} />
                   </button>
                 </div>
@@ -1598,12 +1884,28 @@ function PlainTaskRow(props) {
 
 // ── Task Row ───────────────────────────────────────────────────────────────
 
+// ── Remembered subtask expand/collapse state (per device) ──────────────────
+
+const OPEN_SUBTASKS_KEY = 'todo-open-subtasks'
+const readOpenSubtasks = () => {
+  try { return new Set(JSON.parse(localStorage.getItem(OPEN_SUBTASKS_KEY)) || []) } catch { return new Set() }
+}
+const saveSubtasksOpen = (taskId, open) => {
+  const ids = readOpenSubtasks()
+  if (open === ids.has(taskId)) return
+  if (open) ids.add(taskId); else ids.delete(taskId)
+  try { localStorage.setItem(OPEN_SUBTASKS_KEY, JSON.stringify([...ids])) } catch { /* storage full or blocked */ }
+}
+
 function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, onSaveEdit, onCancelEdit, onArchive, onDelete, onToggleStar, onRenameTask, isDragging, dragListeners, dragAttributes, selectMode, isSelected, onToggleSelect, onAddSubtask, onToggleSubtask, onRemoveSubtask, onEditSubtask, overlay, onOpenDetail, isDetailOpen }) {
+  const isMobile = useIsMobile()
   const [pendingComplete, setPendingComplete] = useState(false)
   const [completing, setCompleting]           = useState(false)
   const [deleting, setDeleting]               = useState(false)
   const [confirmDelete, setConfirmDelete]   = useState(false)
-  const [subtasksOpen, setSubtasksOpen]     = useState(false)
+  const [subtasksOpen, setSubtasksOpen]     = useState(() => !overlay && (task.subtasks?.length ?? 0) > 0 && readOpenSubtasks().has(task.id))
+  // Remember whether this task's subtasks are shown, so it survives reloads and list switches
+  useEffect(() => { if (!overlay) saveSubtasksOpen(task.id, subtasksOpen) }, [subtasksOpen, overlay, task.id])
   const [subtasksClosing, setSubtasksClosing] = useState(false)
   const [addingSubtask, setAddingSubtask]   = useState(false)
   const [newSubtaskText, setNewSubtaskText] = useState('')
@@ -1715,26 +2017,37 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
     }, 200)
   }
 
-  const handleCardClick = (!overlay && onOpenDetail && !completing && !deleting)
-    ? e => { if (!e.target.closest('button, input, textarea')) onOpenDetail(task.id) }
+  const handleCardClick = (!overlay && !completing && !deleting && !isEditing && (isMobile || onOpenDetail))
+    ? e => {
+        if (e.target.closest('button, input, textarea, form, [data-subtasks]')) return
+        if (!isMobile) onOpenDetail(task.id)
+        else if (selectMode) onToggleSelect(task.id)
+        else openActionSheet()
+      }
     : undefined
+  // Mobile: press-and-hold anywhere on the card to drag. Keyboard dragging stays on the desktop grip,
+  // so typing a space in an input inside the card can't start a drag.
+  const { onKeyDown: _dragKeyDown, ...touchDragListeners } = dragListeners || {}
+  const mobileDrag = isMobile && dragListeners && !selectMode ? touchDragListeners : {}
 
   return (
     <>
       <div
         onClick={handleCardClick}
-        className={`relative group flex items-center gap-2.5 px-3.5 py-3 rounded-xl bg-[var(--bg-surface)] border shadow-sm transition-all ${
+        {...mobileDrag}
+        className={`relative group flex flex-col md:flex-row md:items-center md:gap-2.5 pl-1 pr-1 py-2 md:px-3.5 md:py-3 min-h-[72px] md:min-h-0 rounded-2xl md:rounded-xl bg-[var(--bg-surface)] border shadow-sm transition-all ${isMobile ? 'no-callout' : ''} ${
           !overlay && onOpenDetail && !completing && !deleting ? 'md:cursor-pointer' : ''
         } ${
           completing  ? 'task-completing'
           : deleting  ? 'task-deleting'
-          : isDragging ? 'border-[#7C9A7E] shadow-lg opacity-50 rotate-1 scale-[1.02]'
-          : isSelected ? 'border-[#7C9A7E]'
+          : isDragging ? 'border-[#3F6B45] shadow-lg opacity-50 rotate-1 scale-[1.02]'
+          : isSelected ? 'border-[#3F6B45]'
           : isDetailOpen ? 'shadow'
           : 'border-[var(--border)] md:hover:border-[var(--border-hov)] md:hover:shadow'
         }`}
         style={
           isSelected ? { borderColor: cat.color }
+          : isMobile && subtasksOpen && !completing && !deleting ? { borderColor: cat.color, boxShadow: '0 2px 8px rgba(31,42,32,.08)', ...(task.starred ? { backgroundColor: 'var(--bg-starred)' } : {}) }
           : isDetailOpen && !completing && !deleting ? { borderColor: cat.color, ...(task.starred ? { backgroundColor: 'var(--bg-starred)' } : {}) }
           : task.starred && !completing && !deleting ? { backgroundColor: 'var(--bg-starred)' }
           : undefined
@@ -1742,21 +2055,23 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
       >
         {/* Starred accent bar */}
         {task.starred && !completing && !deleting && (
-          <div className="absolute left-0 top-[3px] bottom-[3px] w-[3px] rounded-full" style={{ backgroundColor: '#C4A93A' }} />
+          <div className="hidden md:block absolute left-0 top-[3px] bottom-[3px] w-[3px] rounded-full" style={{ backgroundColor: '#B8860B' }} />
         )}
 
+        {/* Main row (a plain wrapper on desktop, so desktop layout is unchanged) */}
+        <div className="flex items-center gap-1 w-full min-h-[56px] md:min-h-0 md:contents">
         {/* Select checkbox */}
         {selectMode && (
-          <button onClick={() => onToggleSelect(task.id)} className="shrink-0 -m-1 p-1 transition-all active:scale-90 checkbox-in">
+          <button onClick={() => onToggleSelect(task.id)} aria-label={isSelected ? 'Deselect task' : 'Select task'} className="shrink-0 w-14 h-14 flex items-center justify-center md:w-auto md:h-auto md:-m-1 md:p-1 transition-all active:scale-90 checkbox-in">
             <span key={String(isSelected)} className="check-pop">
-              {isSelected ? <SquareCheck size={18} style={{ color: cat.color }} /> : <Square size={18} className="text-[var(--icon-dim)]" />}
+              {isSelected ? <SquareCheck size={isMobile ? 30 : 18} style={{ color: cat.color }} /> : <Square size={isMobile ? 30 : 18} className="text-[var(--icon-dim)]" />}
             </span>
           </button>
         )}
 
         {/* Drag handle — only when sortable */}
         {dragListeners && !selectMode && (
-          <span {...dragListeners} {...dragAttributes} className="shrink-0 flex items-center text-[#D0DDD0] md:group-hover:text-[#A8BAA8] cursor-grab active:cursor-grabbing touch-none select-none transition-colors p-1 -ml-1">
+          <span {...dragListeners} {...dragAttributes} className="shrink-0 hidden md:flex items-center text-[#8FA390] md:group-hover:text-[#5E6B60] cursor-grab active:cursor-grabbing touch-none select-none transition-colors p-1 -ml-1">
             <GripVertical size={16} />
           </span>
         )}
@@ -1764,12 +2079,13 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
         {/* Complete circle */}
         {!selectMode && (
           <button
-            onClick={() => pendingComplete ? undefined : setPendingComplete(true)}
-            className="shrink-0 -m-2 p-2 md:-m-1 md:p-1 rounded-full transition-all active:scale-90 group/check"
+            onClick={() => { if (isMobile) { if (!overlay && !completing) handleComplete() } else if (!pendingComplete) setPendingComplete(true) }}
+            aria-label={`Mark “${task.text}” as done`}
+            className="shrink-0 w-14 h-14 flex items-center justify-center md:w-auto md:h-auto md:-m-1 md:p-1 rounded-full transition-all active:scale-90 group/check"
             style={{ touchAction: 'manipulation' }}
           >
             <div
-              className={`w-[22px] h-[22px] md:w-[20px] md:h-[20px] rounded-full border-2 transition-all group-hover/check:scale-110 ${completing || pendingComplete ? 'scale-110' : ''}`}
+              className={`w-[30px] h-[30px] border-[2.5px] md:w-[20px] md:h-[20px] md:border-2 rounded-full transition-all group-hover/check:scale-110 ${completing || pendingComplete ? 'scale-110' : ''}`}
               style={{ borderColor: completing || pendingComplete ? cat.color : 'var(--icon-dim)', backgroundColor: completing || pendingComplete ? cat.color + '33' : 'transparent' }}
               onMouseEnter={e => { if (!completing && !pendingComplete) { e.currentTarget.style.borderColor = cat.color; e.currentTarget.style.backgroundColor = cat.color + '22' } }}
               onMouseLeave={e => { if (!completing && !pendingComplete) { e.currentTarget.style.borderColor = 'var(--icon-dim)'; e.currentTarget.style.backgroundColor = 'transparent' } }}
@@ -1792,13 +2108,18 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             <>
               <span
                 onDoubleClick={() => !overlay && onStartEdit(task.id, task.text)}
-                className="text-[var(--text-1)] select-none leading-snug cursor-default"
-                style={{ fontSize: 14 }}
+                className="block md:inline text-[18px] md:text-[14px] text-[var(--text-1)] select-none leading-snug cursor-default"
               >{task.text}</span>
+              {task.starred && (
+                <span className="md:hidden flex items-center gap-1.5 mt-1 text-[15px] font-semibold text-[#8A6500]">
+                  <Star size={16} fill="#B8860B" style={{ color: '#B8860B' }} />Starred
+                </span>
+              )}
               {subtasks.length > 0 && !overlay && (
-                <button onClick={() => setSubtasksOpen(p => !p)} className="flex items-center gap-1 mt-0.5">
-                  <span className="text-[11px] font-medium" style={{ color: cat.color }}>{doneSubs}/{subtasks.length}</span>
-                  <ChevronDown size={11} style={{ color: cat.color, transform: subtasksOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s' }} />
+                <button onClick={() => setSubtasksOpen(p => !p)} aria-expanded={subtasksOpen} className="hidden md:flex items-center gap-1 mt-0.5">
+                  <span className="hidden md:inline text-[11px] font-medium" style={{ color: cat.color }}>{doneSubs}/{subtasks.length}</span>
+                  <span className="md:hidden text-[15px] font-semibold" style={{ color: cat.color }}>{doneSubs} of {subtasks.length} subtasks</span>
+                  <ChevronDown size={isMobile ? 18 : 11} strokeWidth={isMobile ? 2.4 : 2} style={{ color: cat.color, transform: subtasksOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s' }} />
                 </button>
               )}
             </>
@@ -1832,27 +2153,28 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                 {!overlay && (
                   <button
                     onClick={openActionSheet}
-                    className="md:hidden w-11 h-11 flex items-center justify-center rounded-lg text-[var(--icon-dim)] transition-colors"
+                    aria-label="More actions"
+                    className="md:hidden w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors"
                     style={{ touchAction: 'manipulation' }}
                   >
-                    <MoreHorizontal size={16} />
+                    <MoreHorizontal size={26} strokeWidth={2.4} />
                   </button>
                 )}
 
                 {/* ── Desktop: all 4 with hover ── */}
                 <div className={`hidden md:flex items-center gap-0.5 transition-opacity ${task.starred ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
-                  <button title={task.starred ? 'Unstar' : 'Star'} onClick={() => onToggleStar(task.id)} className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#C4A93A] hover:text-[#A88020]' : 'text-[var(--icon-dim)] hover:text-[#C4A93A]'}`}>
+                  <button title={task.starred ? 'Unstar' : 'Star'} onClick={() => onToggleStar(task.id)} className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#B8860B] hover:text-[#8A6500]' : 'text-[var(--icon-dim)] hover:text-[#B8860B]'}`}>
                     <span key={String(task.starred)} className={task.starred ? 'star-pop' : ''}><Star size={14} fill={task.starred ? 'currentColor' : 'none'} /></span>
                   </button>
                   {!overlay && (
-                    <button title="Add subtask" onClick={() => { if ((subtasksOpen || subtasksClosing) && !newSubtaskText.trim()) { closeSubtasks() } else { setSubtasksOpen(true); setAddingSubtask(true) } }} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#7C9A7E] transition-all">
+                    <button title="Add subtask" onClick={() => { if ((subtasksOpen || subtasksClosing) && !newSubtaskText.trim()) { closeSubtasks() } else { setSubtasksOpen(true); setAddingSubtask(true) } }} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#3F6B45] transition-all">
                       <ListPlus size={14} />
                     </button>
                   )}
-                  <button title="Edit (double-click)" onClick={() => onStartEdit(task.id, task.text)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#7C9A7E] active:bg-[#EEF3EC] transition-all">
+                  <button title="Edit (double-click)" onClick={() => onStartEdit(task.id, task.text)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#3F6B45] active:bg-[#EEF3EC] transition-all">
                     <Pencil size={14} />
                   </button>
-                  <button title="Delete" onClick={() => setConfirmDelete(true)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 active:bg-rose-50 transition-all">
+                  <button title="Delete" onClick={() => setConfirmDelete(true)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#B42318] active:bg-rose-50 transition-all">
                     <Trash2 size={15} />
                   </button>
                 </div>
@@ -1861,15 +2183,107 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
           </div>
         )}
 
+        </div>
+
+        {/* Mobile: subtask progress + Show/Hide */}
+        {isMobile && subtasks.length > 0 && !overlay && !isEditing && (
+          <div data-subtasks>
+            <div className="flex flex-col gap-1.5 pl-[56px] pr-4 pt-0.5 pb-3">
+              <span className="text-[15px] font-semibold" style={{ color: cat.color }}>{doneSubs} of {subtasks.length} subtasks done</span>
+              <span className="h-1.5 rounded-full bg-[#E2E8E1] overflow-hidden">
+                <span className="block h-full rounded-full transition-all duration-300" style={{ width: `${(doneSubs / subtasks.length) * 100}%`, backgroundColor: cat.color }} />
+              </span>
+            </div>
+            {/* Full-width Show/Hide bar — kept well away from the ⋯ button above */}
+            <button
+              onClick={() => { if (subtasksOpen || subtasksClosing) closeSubtasks(); else setSubtasksOpen(true) }}
+              aria-expanded={subtasksOpen}
+              className={`-mx-1 w-[calc(100%+8px)] h-[52px] border-t border-[var(--border-sub)] bg-[#F7F9F6] active:bg-[var(--bg-pressed)] text-[17px] font-semibold text-[var(--accent-dark)] flex items-center justify-center gap-1.5 transition-colors ${subtasksOpen || subtasksClosing ? '' : '-mb-2 rounded-b-2xl'}`}
+              style={{ touchAction: 'manipulation' }}
+            >
+              {subtasksOpen ? 'Hide subtasks' : `Show ${subtasks.length} subtask${subtasks.length !== 1 ? 's' : ''}`}
+              <ChevronDown size={20} strokeWidth={2.6} style={{ transform: subtasksOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+            </button>
+          </div>
+        )}
+
+        {/* Mobile: checklist inside the card */}
+        {isMobile && (subtasksOpen || subtasksClosing) && !overlay && (
+          <div
+            data-subtasks
+            onTouchStart={e => e.stopPropagation()}
+            onMouseDown={e => e.stopPropagation()}
+            onKeyDown={e => e.stopPropagation()}
+            className={`-mx-1 -mb-2 ${subtasks.length ? '' : 'mt-1.5'} bg-[#F7F9F6] border-t border-[var(--border-sub)] rounded-b-2xl pl-2.5 pr-2 pt-1 pb-1.5 ${subtasksClosing ? 'subtask-section-out' : 'subtask-section-in'}`}
+          >
+            {subtasks.map((s, i) => (
+              <div
+                key={s.id}
+                className={`flex items-center min-h-[52px] border-b border-[var(--border-sub)] ${removingSubIds.has(s.id) ? 'subtask-row-out' : 'subtask-row-in'}`}
+                style={{ animationDelay: removingSubIds.has(s.id) ? '0ms' : `${Math.min(i, 8) * 30}ms` }}
+              >
+                <button
+                  onClick={() => onToggleSubtask(task.id, s.id)}
+                  aria-label={s.done ? `Mark “${s.text}” not done` : `Mark “${s.text}” done`}
+                  className="w-12 h-12 shrink-0 flex items-center justify-center active:scale-90 transition-transform"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  <span
+                    className="w-[26px] h-[26px] rounded-full flex items-center justify-center transition-colors"
+                    style={s.done ? { backgroundColor: cat.color } : { border: '2.5px solid var(--icon-dim)' }}
+                  >
+                    {s.done && <Check size={16} strokeWidth={3.2} className="text-white" />}
+                  </span>
+                </button>
+                <span className={`flex-1 min-w-0 py-2 text-[17px] leading-snug break-words ${s.done ? 'line-through text-[var(--text-3)]' : 'text-[var(--text-1)]'}`}>{s.text}</span>
+              </div>
+            ))}
+            {addingSubtask ? (
+              <form onSubmit={handleAddSubtask} className="flex items-center gap-2 py-2 pl-1">
+                <input
+                  ref={subtaskInputRef}
+                  autoFocus
+                  value={newSubtaskText}
+                  onChange={e => setNewSubtaskText(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Escape') { setAddingSubtask(false); setNewSubtaskText('') } }}
+                  onBlur={() => { if (!newSubtaskText.trim()) { if (!subtasks.length) closeSubtasks(); else setAddingSubtask(false) } }}
+                  placeholder="Add a subtask…"
+                  aria-label="New subtask"
+                  enterKeyHint="enter"
+                  className="flex-1 min-w-0 h-[52px] px-3.5 rounded-[14px] border-2 bg-[var(--bg-surface)] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none"
+                  style={{ borderColor: cat.color, fontSize: 18 }}
+                />
+                <button
+                  type="submit"
+                  onPointerDown={e => e.preventDefault()}
+                  disabled={!newSubtaskText.trim()}
+                  aria-label="Add subtask"
+                  className="w-[52px] h-[52px] shrink-0 rounded-[14px] text-white flex items-center justify-center disabled:opacity-50"
+                  style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
+                ><Plus size={24} strokeWidth={2.8} /></button>
+              </form>
+            ) : (
+              <button
+                onClick={() => setAddingSubtask(true)}
+                className="w-full min-h-[52px] flex items-center text-[17px] font-semibold text-[var(--accent-dark)]"
+                style={{ touchAction: 'manipulation' }}
+              >
+                <span className="w-12 h-12 flex items-center justify-center"><Plus size={22} strokeWidth={2.6} /></span>
+                Add subtask
+              </button>
+            )}
+          </div>
+        )}
+
         {confirmDelete && <ConfirmModal message={task.text} onConfirm={() => { setConfirmDelete(false); handleDelete() }} onCancel={() => setConfirmDelete(false)} />}
-        {starAnim   && <Star size={22} fill="#C4A93A"  className="star-celebrate pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-10" style={{ color: '#C4A93A' }} />}
-        {unstarAnim && <Star size={22} fill="#C4A93A"  className="star-fade     pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-10" style={{ color: '#C4A93A' }} />}
+        {starAnim   && <Star size={22} fill="#B8860B"  className="star-celebrate pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-10" style={{ color: '#B8860B' }} />}
+        {unstarAnim && <Star size={22} fill="#B8860B"  className="star-fade     pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-10" style={{ color: '#B8860B' }} />}
       </div>
 
       {/* Mobile action sheet — rendered in a portal to escape any transformed ancestor */}
       {(actionSheetOpen || actionSheetClosing) && createPortal(
         <div className="md:hidden fixed inset-0 z-50" onClick={sheetView === 'menu' ? closeActionSheet : undefined}>
-          <div className="absolute inset-0 bg-black/25 transition-opacity duration-200" style={{ opacity: actionSheetClosing ? 0 : 1 }} />
+          <div className="absolute inset-0 bg-black/40 transition-opacity duration-200" style={{ opacity: actionSheetClosing ? 0 : 1 }} />
           <div
             className={`absolute inset-x-0 bg-[var(--bg-surface)] rounded-t-2xl shadow-xl overflow-y-auto ${actionSheetClosing ? 'sheet-down' : 'sheet-up'}`}
             style={{
@@ -1881,44 +2295,47 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             onClick={e => e.stopPropagation()}
           >
             {/* Handle */}
-            <div className="flex justify-center pt-3 pb-2"><div className="w-10 h-1 rounded-full bg-[#D0DDD0]" /></div>
+            <div className="flex justify-center pt-3 pb-2"><div className="w-11 h-1.5 rounded-full bg-[#8FA390]" /></div>
 
             {/* Animated view container */}
             <div key={sheetView} className={`overflow-hidden ${sheetViewDir === 'forward' ? 'sheet-view-right' : 'sheet-view-left'}`}>
 
             {/* ── Menu view ── */}
             {sheetView === 'menu' && <>
-              <div className="px-5 pb-3 border-b border-[var(--border-sub)]">
-                <p className="text-[13px] text-[var(--text-3)] truncate">{task.text}</p>
-              </div>
-              <div className="py-1">
-                <button onClick={() => { onToggleStar(task.id); closeActionSheet() }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <Star size={18} fill={task.starred ? 'currentColor' : 'none'} style={{ color: task.starred ? '#C4A93A' : '#7C9A7E' }} />
-                  <span className="text-[15px] text-[var(--text-1)]">{task.starred ? 'Unstar' : 'Star'}</span>
-                </button>
-                <button onClick={() => { setSheetEditText(task.text); navigateSheet('edit') }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <Pencil size={18} style={{ color: '#7C9A7E' }} />
-                  <span className="text-[15px] text-[var(--text-1)]">Edit Task</span>
-                </button>
-                {!overlay && (
-                  <button onClick={() => { setSheetSubtaskText(''); navigateSheet('subtask') }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <ListPlus size={18} style={{ color: '#7C9A7E' }} />
-                    <span className="text-[15px] text-[var(--text-1)]">Add Subtask</span>
-                  </button>
-                )}
-                {!overlay && subtasks.length > 0 && (
-                  <button onClick={() => navigateSheet('subtasks')} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <ListChecks size={18} style={{ color: '#7C9A7E' }} />
-                    <span className="text-[15px] text-[var(--text-1)]">View Subtasks ({subtasks.length})</span>
-                  </button>
-                )}
-                <button onClick={() => { setConfirmDelete(true); closeActionSheet() }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-rose-50 transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <Trash2 size={18} className="text-rose-400" />
-                  <span className="text-[15px] text-rose-400">Delete</span>
+              <div className="px-5 pt-1 pb-3 flex items-start gap-3">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[21px] font-bold leading-snug text-[var(--text-1)] line-clamp-3">{task.text}</p>
+                  <p className="text-[16px] text-[var(--text-3)] mt-1">In {cat.name}</p>
+                </div>
+                <button onClick={closeActionSheet} aria-label="Close" className="w-12 h-12 rounded-full bg-[var(--bg-subtle)] text-[var(--text-1)] flex items-center justify-center shrink-0" style={{ touchAction: 'manipulation' }}>
+                  <X size={22} strokeWidth={2.4} />
                 </button>
               </div>
-              <div className="px-4 pt-1" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
-                <button onClick={closeActionSheet} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
+              {!overlay && (
+                <div className="px-5 pb-2">
+                  <button
+                    onClick={() => { closeActionSheet(); setTimeout(handleComplete, 220) }}
+                    className="w-full h-14 rounded-2xl text-white text-[18px] font-semibold flex items-center justify-center gap-2.5 active:opacity-90"
+                    style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
+                  >
+                    <Check size={24} strokeWidth={2.6} />Mark as done
+                  </button>
+                </div>
+              )}
+              <div className="px-5">
+                <SheetRow
+                  icon={Star} fill={task.starred ? 'currentColor' : 'none'}
+                  tileStyle={{ backgroundColor: '#FBF3DC', color: '#8A6500' }}
+                  label={task.starred ? 'Remove star' : 'Star this task'}
+                  onClick={() => { onToggleStar(task.id); closeActionSheet() }}
+                />
+                <SheetRow icon={Pencil} label="Change wording" onClick={() => { setSheetEditText(task.text); navigateSheet('edit') }} />
+                {!overlay && <SheetRow icon={ListPlus} label="Add a subtask" onClick={() => { closeActionSheet(); setSubtasksOpen(true); setAddingSubtask(true) }} />}
+                {!overlay && subtasks.length > 0 && <SheetRow icon={ListChecks} label="Edit or remove subtasks" onClick={() => navigateSheet('subtasks')} />}
+                <SheetRow icon={Trash2} danger label="Delete task" className="mt-2" onClick={() => { setConfirmDelete(true); closeActionSheet() }} />
+              </div>
+              <div className="px-5 pt-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
+                <button onClick={closeActionSheet} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
                   Cancel
                 </button>
               </div>
@@ -1927,10 +2344,10 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             {/* ── Edit view ── */}
             {sheetView === 'edit' && <>
               <div className="flex items-center gap-3 px-4 pb-3 border-b border-[var(--border-sub)]">
-                <button onClick={backToMenu} className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <ChevronDown size={18} style={{ transform: 'rotate(90deg)' }} />
+                <button onClick={backToMenu} aria-label="Back" className="w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-1)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                  <ChevronLeft size={26} strokeWidth={2.4} />
                 </button>
-                <span className="text-[14px] font-semibold text-[var(--text-1)]">Edit Task</span>
+                <span className="text-[20px] font-bold text-[var(--text-1)]">Change wording</span>
               </div>
               <div className="px-4 py-3">
                 <textarea
@@ -1940,18 +2357,18 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                   onKeyDown={e => { if (e.key === 'Escape') backToMenu() }}
                   rows={2}
                   className="w-full px-4 py-3 rounded-xl border text-[var(--text-1)] outline-none resize-none shadow-sm"
-                  style={{ borderColor: cat.color + 'BB', fontSize: 16 }}
+                  style={{ borderColor: cat.color + 'BB', fontSize: 18 }}
                 />
               </div>
               <div className="px-4 flex flex-col gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
                 <button
                   onClick={() => { if (sheetEditText.trim()) { onRenameTask(task.id, sheetEditText.trim()); closeActionSheet() } }}
-                  className="w-full py-3.5 rounded-xl text-[15px] font-semibold text-white transition-colors active:opacity-80"
+                  className="w-full h-14 rounded-2xl text-[18px] font-semibold text-white transition-colors active:opacity-80"
                   style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
                 >
                   Save
                 </button>
-                <button onClick={backToMenu} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                <button onClick={backToMenu} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
                   Cancel
                 </button>
               </div>
@@ -1960,10 +2377,10 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             {/* ── Add Subtask view ── */}
             {sheetView === 'subtask' && <>
               <div className="flex items-center gap-3 px-4 pb-3 border-b border-[var(--border-sub)]">
-                <button onClick={backToMenu} className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <ChevronDown size={18} style={{ transform: 'rotate(90deg)' }} />
+                <button onClick={backToMenu} aria-label="Back" className="w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-1)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                  <ChevronLeft size={26} strokeWidth={2.4} />
                 </button>
-                <span className="text-[14px] font-semibold text-[var(--text-1)]">Add Subtask</span>
+                <span className="text-[20px] font-bold text-[var(--text-1)]">Add a subtask</span>
               </div>
               <div className="px-4 py-3">
                 <input
@@ -1976,18 +2393,18 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                   }}
                   placeholder="Subtask name…"
                   className="w-full px-4 py-3 rounded-xl border text-[var(--text-1)] placeholder-[var(--text-5)] outline-none shadow-sm"
-                  style={{ borderColor: cat.color + 'BB', fontSize: 16 }}
+                  style={{ borderColor: cat.color + 'BB', fontSize: 18 }}
                 />
               </div>
               <div className="px-4 flex flex-col gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
                 <button
                   onClick={() => { if (sheetSubtaskText.trim()) { onAddSubtask(task.id, sheetSubtaskText.trim(), Date.now()); closeActionSheet() } }}
-                  className="w-full py-3.5 rounded-xl text-[15px] font-semibold text-white transition-colors active:opacity-80"
+                  className="w-full h-14 rounded-2xl text-[18px] font-semibold text-white transition-colors active:opacity-80"
                   style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
                 >
                   Add
                 </button>
-                <button onClick={backToMenu} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                <button onClick={backToMenu} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>
                   Cancel
                 </button>
               </div>
@@ -1996,10 +2413,10 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             {/* ── Manage Subtasks view ── */}
             {sheetView === 'subtasks' && <>
               <div className="flex items-center gap-3 px-4 pb-3 border-b border-[var(--border-sub)]">
-                <button onClick={backToMenu} className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <ChevronDown size={18} style={{ transform: 'rotate(90deg)' }} />
+                <button onClick={backToMenu} aria-label="Back" className="w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-1)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                  <ChevronLeft size={26} strokeWidth={2.4} />
                 </button>
-                <span className="text-[14px] font-semibold text-[var(--text-1)]">Subtasks</span>
+                <span className="text-[20px] font-bold text-[var(--text-1)]">Subtasks</span>
               </div>
               <div className="py-1">
                 {subtasks.map(s => (
@@ -2007,20 +2424,20 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                     <div className="w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center" style={{ borderColor: s.done ? cat.color : 'var(--icon-dim)', backgroundColor: s.done ? cat.color : 'transparent' }}>
                       {s.done && <svg className="w-2 h-2 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3.5}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
                     </div>
-                    <span className={`flex-1 text-[14px] leading-snug ${s.done ? 'line-through text-[var(--text-3)]' : 'text-[var(--text-1)]'}`}>{s.text}</span>
+                    <span className={`flex-1 text-[17px] leading-snug ${s.done ? 'line-through text-[var(--text-3)]' : 'text-[var(--text-1)]'}`}>{s.text}</span>
                     <button
                       onClick={() => { setSheetEditSubId(s.id); setSheetEditSubText(s.text); navigateSheet('edit-subtask') }}
-                      className="w-9 h-9 flex items-center justify-center rounded-lg active:bg-[var(--bg-subtle)] transition-colors"
+                      className="w-12 h-12 flex items-center justify-center rounded-xl active:bg-[var(--bg-subtle)] transition-colors"
                       style={{ touchAction: 'manipulation' }}
                     >
-                      <Pencil size={14} className="text-[var(--text-3)]" />
+                      <Pencil size={20} className="text-[var(--text-2)]" />
                     </button>
                     <button
                       onClick={() => setPendingDeleteSubId(s.id)}
-                      className="w-9 h-9 flex items-center justify-center rounded-lg active:bg-rose-50 transition-colors"
+                      className="w-12 h-12 flex items-center justify-center rounded-xl active:bg-rose-50 transition-colors"
                       style={{ touchAction: 'manipulation' }}
                     >
-                      <Trash2 size={15} className="text-rose-400" />
+                      <Trash2 size={20} className="text-[#B42318]" />
                     </button>
                   </div>
                 ))}
@@ -2030,15 +2447,15 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                   const sub = subtasks.find(s => s.id === pendingDeleteSubId)
                   return (
                     <div className="view-enter">
-                      <p className="text-[13px] text-[var(--text-3)] text-center mb-2.5 px-1 truncate">Remove "{sub?.text}"?</p>
+                      <p className="text-[16px] text-[var(--text-3)] text-center mb-2.5 px-1 truncate">Remove "{sub?.text}"?</p>
                       <div className="flex gap-2">
-                        <button onClick={() => setPendingDeleteSubId(null)} className="flex-1 py-3 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
-                        <button onClick={() => { onRemoveSubtask(task.id, pendingDeleteSubId); setPendingDeleteSubId(null); if (subtasks.length === 1) backToMenu() }} className="flex-1 py-3 rounded-xl bg-rose-50 text-[15px] font-semibold text-rose-500 active:bg-rose-100 transition-colors" style={{ touchAction: 'manipulation' }}>Remove</button>
+                        <button onClick={() => setPendingDeleteSubId(null)} className="flex-1 h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
+                        <button onClick={() => { onRemoveSubtask(task.id, pendingDeleteSubId); setPendingDeleteSubId(null); if (subtasks.length === 1) backToMenu() }} className="flex-1 h-14 rounded-2xl bg-rose-50 text-[18px] font-semibold text-[#B42318] active:bg-rose-100 transition-colors" style={{ touchAction: 'manipulation' }}>Remove</button>
                       </div>
                     </div>
                   )
                 })() : (
-                  <button onClick={backToMenu} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Done</button>
+                  <button onClick={backToMenu} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Done</button>
                 )}
               </div>
             </>}
@@ -2046,10 +2463,10 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
             {/* ── Edit Subtask view ── */}
             {sheetView === 'edit-subtask' && <>
               <div className="flex items-center gap-3 px-4 pb-3 border-b border-[var(--border-sub)]">
-                <button onClick={backToSubtasks} className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                  <ChevronDown size={18} style={{ transform: 'rotate(90deg)' }} />
+                <button onClick={backToSubtasks} aria-label="Back" className="w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-1)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                  <ChevronLeft size={26} strokeWidth={2.4} />
                 </button>
-                <span className="text-[14px] font-semibold text-[var(--text-1)]">Edit Subtask</span>
+                <span className="text-[20px] font-bold text-[var(--text-1)]">Edit subtask</span>
               </div>
               <div className="px-4 pt-4">
                 <textarea
@@ -2059,18 +2476,18 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
                   onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (sheetEditSubText.trim()) { onEditSubtask(task.id, sheetEditSubId, sheetEditSubText); backToSubtasks() } } }}
                   rows={3}
                   className="w-full px-4 py-3 rounded-xl border text-[var(--text-1)] outline-none resize-none shadow-sm transition-colors"
-                  style={{ borderColor: cat.color + '88', fontSize: 16 }}
+                  style={{ borderColor: cat.color + '88', fontSize: 18 }}
                 />
               </div>
               <div className="px-4 pt-3 flex gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
                 <button
                   onClick={backToSubtasks}
-                  className="flex-1 py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors"
+                  className="flex-1 h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors"
                   style={{ touchAction: 'manipulation' }}
                 >Cancel</button>
                 <button
                   onClick={() => { if (sheetEditSubText.trim()) { onEditSubtask(task.id, sheetEditSubId, sheetEditSubText); backToSubtasks() } }}
-                  className="flex-1 py-3.5 rounded-xl text-[15px] font-semibold text-white transition-colors"
+                  className="flex-1 h-14 rounded-2xl text-[18px] font-semibold text-white transition-colors"
                   style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
                 >Save</button>
               </div>
@@ -2082,10 +2499,10 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
         document.body
       )}
 
-      {/* Subtasks */}
-      {(subtasksOpen || subtasksClosing) && !overlay && (
+      {/* Subtasks (desktop) */}
+      {!isMobile && (subtasksOpen || subtasksClosing) && !overlay && (
         <div
-          className={`ml-6 mt-1.5 mb-1 space-y-1.5 ${subtasksClosing ? 'subtask-section-out' : 'subtask-section-in'}`}
+          className={`ml-4 md:ml-6 mt-1.5 mb-1 space-y-1.5 ${subtasksClosing ? 'subtask-section-out' : 'subtask-section-in'}`}
         >
           {subtasks.map((s, i) => (
             <div
@@ -2093,8 +2510,8 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
               className={`group/sub flex items-center gap-2.5 px-3 py-2.5 rounded-xl border ${removingSubIds.has(s.id) ? 'subtask-row-out' : 'subtask-row-in'}`}
               style={{ backgroundColor: cat.light, borderColor: cat.color + '40', animationDelay: removingSubIds.has(s.id) ? '0ms' : `${Math.min(i, 8) * 35}ms` }}
             >
-              <button onClick={() => onToggleSubtask(task.id, s.id)} className="shrink-0 -m-1.5 p-1.5 md:-m-1 md:p-1 active:scale-90 transition-transform" style={{ touchAction: 'manipulation' }}>
-                <div className="w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all" style={{ borderColor: s.done ? cat.color : 'var(--icon-dim)', backgroundColor: s.done ? cat.color : 'transparent' }}>
+              <button onClick={() => onToggleSubtask(task.id, s.id)} aria-label={s.done ? 'Mark subtask not done' : 'Mark subtask done'} className="shrink-0 -m-2.5 p-2.5 md:-m-1 md:p-1 active:scale-90 transition-transform" style={{ touchAction: 'manipulation' }}>
+                <div className="w-6 h-6 md:w-5 md:h-5 rounded-full border-2 flex items-center justify-center transition-all" style={{ borderColor: s.done ? cat.color : 'var(--icon-dim)', backgroundColor: s.done ? cat.color : 'transparent' }}>
                   {s.done && <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3.5}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
                 </div>
               </button>
@@ -2114,14 +2531,14 @@ function TaskRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, on
               ) : (
                 <span
                   onDoubleClick={() => { setEditingSubId(s.id); setEditSubText(s.text) }}
-                  className={`flex-1 leading-snug cursor-text ${s.done ? 'line-through text-[var(--text-3)]' : 'text-[var(--text-1)]'}`}
-                  style={{ fontSize: 14, touchAction: 'manipulation' }}
+                  className={`flex-1 leading-snug cursor-text text-[17px] md:text-[14px] ${s.done ? 'line-through text-[var(--text-3)]' : 'text-[var(--text-1)]'}`}
+                  style={{ touchAction: 'manipulation' }}
                 >{s.text}</span>
               )}
-              <button onClick={() => { setEditingSubId(s.id); setEditSubText(s.text) }} className="hidden md:flex md:opacity-0 md:group-hover/sub:opacity-100 md:w-8 md:h-8 items-center justify-center rounded-lg text-[#C8BEB4] hover:text-[#7C9A7E] active:text-[#7C9A7E] transition-all" style={{ touchAction: 'manipulation' }}>
+              <button onClick={() => { setEditingSubId(s.id); setEditSubText(s.text) }} className="hidden md:flex md:opacity-0 md:group-hover/sub:opacity-100 md:w-8 md:h-8 items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#3F6B45] active:text-[#3F6B45] transition-all" style={{ touchAction: 'manipulation' }}>
                 <Pencil size={13} />
               </button>
-              <button onClick={() => handleRemoveSubtask(s.id)} className="hidden md:flex md:opacity-0 md:group-hover/sub:opacity-100 md:w-8 md:h-8 items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 active:text-rose-400 transition-all" style={{ touchAction: 'manipulation' }}>
+              <button onClick={() => handleRemoveSubtask(s.id)} className="hidden md:flex md:opacity-0 md:group-hover/sub:opacity-100 md:w-8 md:h-8 items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#B42318] active:text-[#B42318] transition-all" style={{ touchAction: 'manipulation' }}>
                 <X size={14} />
               </button>
             </div>
@@ -2159,7 +2576,7 @@ function ArchiveRow({ task, cat, onRestore, onDelete, clearing = false, clearing
   const subtasks = task.subtasks ?? []
   return (
     <div
-      className={`px-3.5 py-3 rounded-xl bg-[var(--bg-surface)] border border-[#EAEAE8] shadow-sm ${clearing ? 'task-deleting' : ''}`}
+      className={`px-3 md:px-3.5 py-2 md:py-3 rounded-2xl md:rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] shadow-sm ${clearing ? 'task-deleting' : ''}`}
       style={clearing ? { animationDelay: `${clearingIndex * 35}ms` } : undefined}
     >
       <div className="flex items-center gap-2.5">
@@ -2168,11 +2585,11 @@ function ArchiveRow({ task, cat, onRestore, onDelete, clearing = false, clearing
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
           </svg>
         </div>
-        <span className="flex-1 leading-snug line-through text-[var(--text-3)] select-none" style={{ fontSize: 14 }}>{task.text}</span>
-        <button onClick={() => onRestore(task.id)} className="text-[12px] text-[var(--text-3)] hover:text-[#5A7A5C] px-3 h-9 rounded-lg hover:bg-[#EEF3EC] transition-all font-medium shrink-0">
+        <span className="flex-1 leading-snug line-through text-[var(--text-3)] select-none text-[17px] md:text-[14px]">{task.text}</span>
+        <button onClick={() => onRestore(task.id)} className="text-[16px] md:text-[12px] text-[var(--accent-dark)] md:text-[var(--text-3)] hover:text-[#2E5233] px-4 md:px-3 h-12 md:h-9 rounded-xl md:rounded-lg bg-[var(--accent-tint)] md:bg-transparent hover:bg-[#EEF3EC] transition-all font-semibold md:font-medium shrink-0">
           Restore
         </button>
-        <button onClick={() => onDelete(task.id)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 active:bg-rose-50 transition-all shrink-0">
+        <button onClick={() => onDelete(task.id)} aria-label="Delete permanently" className="w-12 h-12 md:w-9 md:h-9 flex items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#B42318] active:bg-rose-50 transition-all shrink-0">
           <Trash2 size={15} />
         </button>
       </div>
@@ -2196,7 +2613,7 @@ function ArchiveRow({ task, cat, onRestore, onDelete, clearing = false, clearing
 
 // ── Search Row ─────────────────────────────────────────────────────────────
 
-function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, onSaveEdit, onCancelEdit, onArchive, onDelete, onToggleStar, onRenameTask }) {
+function SearchRow({ showList = true, task, cat, isEditing, editText, onEditChange, onStartEdit, onSaveEdit, onCancelEdit, onArchive, onDelete, onToggleStar, onRenameTask }) {
   const [unstarring, setUnstarring]               = useState(false)
   const [confirmDelete, setConfirmDelete]         = useState(false)
   const [actionSheetOpen, setActionSheetOpen]     = useState(false)
@@ -2244,9 +2661,12 @@ function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, 
 
   return (
     <>
-      <div className={`group flex items-center gap-2.5 px-3.5 py-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] shadow-sm ${unstarring ? 'task-unstarring' : ''}`}>
-        <button onClick={() => onArchive(task.id)} className="shrink-0 -m-1 p-1 rounded-full active:scale-90 transition-transform" style={{ touchAction: 'manipulation' }}>
-          <div className="w-[20px] h-[20px] rounded-full border-2" style={{ borderColor: 'var(--icon-dim)' }} />
+      <div
+        onClick={e => { if (window.matchMedia('(max-width: 767px)').matches && !isEditing && !e.target.closest('button, input, textarea')) openActionSheet() }}
+        className={`group flex items-center gap-1 md:gap-2.5 pl-1 pr-1 py-2 md:px-3.5 md:py-3 min-h-[72px] md:min-h-0 rounded-2xl md:rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] shadow-sm ${unstarring ? 'task-unstarring' : ''}`}
+      >
+        <button onClick={() => onArchive(task.id)} aria-label={`Mark “${task.text}” as done`} className="shrink-0 w-14 h-14 flex items-center justify-center md:w-auto md:h-auto md:-m-1 md:p-1 rounded-full active:scale-90 transition-transform" style={{ touchAction: 'manipulation' }}>
+          <div className="w-[30px] h-[30px] border-[2.5px] md:w-[20px] md:h-[20px] md:border-2 rounded-full" style={{ borderColor: 'var(--icon-dim)' }} />
         </button>
         {isEditing ? (
           <input
@@ -2258,30 +2678,35 @@ function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, 
             style={{ borderColor: cat.color, fontSize: 16 }}
           />
         ) : (
-          <span className="flex-1 text-[var(--text-1)] select-none leading-snug" style={{ fontSize: 14 }}>{task.text}</span>
+          <span className="flex-1 min-w-0 flex flex-col">
+            <span className="text-[18px] md:text-[14px] text-[var(--text-1)] select-none leading-snug">{task.text}</span>
+            <span className={`${showList ? 'flex' : 'hidden'} md:hidden items-center gap-1.5 mt-1 text-[15px] font-semibold`} style={{ color: cat.color }}>
+              <CatIcon cat={cat} size={16} strokeWidth={2.2} />{cat.name}
+            </span>
+          </span>
         )}
         <div className="flex items-center gap-1 shrink-0">
-          <span className="text-[11px] font-semibold px-2 py-1 rounded-full flex items-center gap-1" style={{ backgroundColor: cat.light, color: cat.dark }}>
+          <span className="hidden md:flex text-[11px] font-semibold px-2 py-1 rounded-full items-center gap-1" style={{ backgroundColor: cat.light, color: cat.dark }}>
             <CatIcon cat={cat} size={10} />
             {cat.name}
           </span>
           {!isEditing && (
             <>
               {/* Mobile: 3-dot trigger */}
-              <button onClick={openActionSheet} className="md:hidden w-11 h-11 flex items-center justify-center rounded-lg text-[var(--icon-dim)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                <MoreHorizontal size={16} />
+              <button onClick={openActionSheet} aria-label="More actions" className="md:hidden w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                <MoreHorizontal size={26} strokeWidth={2.4} />
               </button>
               {/* Desktop: full controls */}
               <div className={`hidden md:flex items-center gap-0.5 transition-opacity ${task.starred ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
-                <button onClick={toggleStarWithAnim} className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#C4A93A] hover:text-[#A88020]' : 'text-[var(--icon-dim)] hover:text-[#C4A93A]'}`}>
+                <button onClick={toggleStarWithAnim} className={`w-9 h-9 flex items-center justify-center rounded-lg transition-colors ${task.starred ? 'text-[#B8860B] hover:text-[#8A6500]' : 'text-[var(--icon-dim)] hover:text-[#B8860B]'}`}>
                   <span key={String(task.starred)} className={task.starred ? 'star-pop' : ''}>
                     <Star size={14} fill={task.starred ? 'currentColor' : 'none'} />
                   </span>
                 </button>
-                <button onClick={() => onStartEdit(task.id, task.text)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#7C9A7E] active:bg-[#EEF3EC] transition-all">
+                <button onClick={() => onStartEdit(task.id, task.text)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[var(--icon-dim)] hover:text-[#3F6B45] active:bg-[#EEF3EC] transition-all">
                   <Pencil size={14} />
                 </button>
-                <button onClick={() => setConfirmDelete(true)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 active:bg-rose-50 transition-all">
+                <button onClick={() => setConfirmDelete(true)} className="w-9 h-9 flex items-center justify-center rounded-lg text-[#5E6B60] hover:text-[#B42318] active:bg-rose-50 transition-all">
                   <Trash2 size={15} />
                 </button>
               </div>
@@ -2294,7 +2719,7 @@ function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, 
       {/* Mobile action sheet */}
       {(actionSheetOpen || actionSheetClosing) && createPortal(
         <div className="md:hidden fixed inset-0 z-50" onClick={sheetView === 'menu' ? closeActionSheet : undefined}>
-          <div className="absolute inset-0 bg-black/25 transition-opacity duration-200" style={{ opacity: actionSheetClosing ? 0 : 1 }} />
+          <div className="absolute inset-0 bg-black/40 transition-opacity duration-200" style={{ opacity: actionSheetClosing ? 0 : 1 }} />
           <div
             className={`absolute inset-x-0 bg-[var(--bg-surface)] rounded-t-2xl shadow-xl overflow-y-auto ${actionSheetClosing ? 'sheet-down' : 'sheet-up'}`}
             style={{
@@ -2304,41 +2729,52 @@ function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, 
             }}
             onClick={e => e.stopPropagation()}
           >
-            <div className="flex justify-center pt-3 pb-2"><div className="w-10 h-1 rounded-full bg-[#D0DDD0]" /></div>
+            <div className="flex justify-center pt-3 pb-2"><div className="w-11 h-1.5 rounded-full bg-[#8FA390]" /></div>
 
             <div key={sheetView} className={`overflow-hidden ${sheetViewDir === 'forward' ? 'sheet-view-right' : 'sheet-view-left'}`}>
 
               {/* Menu */}
               {sheetView === 'menu' && <>
-                <div className="px-5 pb-3 border-b border-[var(--border-sub)]">
-                  <p className="text-[13px] text-[var(--text-3)] truncate">{task.text}</p>
-                </div>
-                <div className="py-1">
-                  <button onClick={() => { toggleStarWithAnim(); closeActionSheet() }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <Star size={18} fill={task.starred ? 'currentColor' : 'none'} style={{ color: task.starred ? '#C4A93A' : '#7C9A7E' }} />
-                    <span className="text-[15px] text-[var(--text-1)]">{task.starred ? 'Unstar' : 'Star'}</span>
-                  </button>
-                  <button onClick={() => { setSheetEditText(task.text); navigateSheet('edit') }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-[var(--bg-hover)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <Pencil size={18} style={{ color: '#7C9A7E' }} />
-                    <span className="text-[15px] text-[var(--text-1)]">Edit</span>
-                  </button>
-                  <button onClick={() => { setConfirmDelete(true); closeActionSheet() }} className="flex items-center gap-4 w-full px-5 py-3.5 active:bg-rose-50 transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <Trash2 size={18} className="text-rose-400" />
-                    <span className="text-[15px] text-rose-400">Delete</span>
+                <div className="px-5 pt-1 pb-3 flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[21px] font-bold leading-snug text-[var(--text-1)] line-clamp-3">{task.text}</p>
+                    <p className="text-[16px] text-[var(--text-3)] mt-1">In {cat.name}</p>
+                  </div>
+                  <button onClick={closeActionSheet} aria-label="Close" className="w-12 h-12 rounded-full bg-[var(--bg-subtle)] text-[var(--text-1)] flex items-center justify-center shrink-0" style={{ touchAction: 'manipulation' }}>
+                    <X size={22} strokeWidth={2.4} />
                   </button>
                 </div>
-                <div className="px-4 pt-1" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
-                  <button onClick={closeActionSheet} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
+                <div className="px-5 pb-2">
+                  <button
+                    onClick={() => { closeActionSheet(); setTimeout(() => onArchive(task.id), 220) }}
+                    className="w-full h-14 rounded-2xl text-white text-[18px] font-semibold flex items-center justify-center gap-2.5 active:opacity-90"
+                    style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
+                  >
+                    <Check size={24} strokeWidth={2.6} />Mark as done
+                  </button>
+                </div>
+                <div className="px-5">
+                  <SheetRow
+                    icon={Star} fill={task.starred ? 'currentColor' : 'none'}
+                    tileStyle={{ backgroundColor: '#FBF3DC', color: '#8A6500' }}
+                    label={task.starred ? 'Remove star' : 'Star this task'}
+                    onClick={() => { toggleStarWithAnim(); closeActionSheet() }}
+                  />
+                  <SheetRow icon={Pencil} label="Change wording" onClick={() => { setSheetEditText(task.text); navigateSheet('edit') }} />
+                  <SheetRow icon={Trash2} danger label="Delete task" className="mt-2" onClick={() => { setConfirmDelete(true); closeActionSheet() }} />
+                </div>
+                <div className="px-5 pt-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
+                  <button onClick={closeActionSheet} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
                 </div>
               </>}
 
               {/* Edit */}
               {sheetView === 'edit' && <>
                 <div className="flex items-center gap-3 px-4 pb-3 border-b border-[var(--border-sub)]">
-                  <button onClick={backToMenu} className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
-                    <ChevronDown size={18} style={{ transform: 'rotate(90deg)' }} />
+                  <button onClick={backToMenu} aria-label="Back" className="w-12 h-12 flex items-center justify-center rounded-xl text-[var(--text-1)] active:bg-[var(--bg-subtle)] transition-colors" style={{ touchAction: 'manipulation' }}>
+                    <ChevronLeft size={26} strokeWidth={2.4} />
                   </button>
-                  <span className="text-[14px] font-semibold text-[var(--text-1)]">Edit Task</span>
+                  <span className="text-[20px] font-bold text-[var(--text-1)]">Change wording</span>
                 </div>
                 <div className="px-4 py-3">
                   <textarea
@@ -2348,16 +2784,16 @@ function SearchRow({ task, cat, isEditing, editText, onEditChange, onStartEdit, 
                     onKeyDown={e => { if (e.key === 'Escape') backToMenu() }}
                     rows={2}
                     className="w-full px-4 py-3 rounded-xl border text-[var(--text-1)] outline-none resize-none shadow-sm"
-                    style={{ borderColor: cat.color + 'BB', fontSize: 16 }}
+                    style={{ borderColor: cat.color + 'BB', fontSize: 18 }}
                   />
                 </div>
                 <div className="px-4 flex flex-col gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}>
                   <button
                     onClick={() => { if (sheetEditText.trim()) { onRenameTask(task.id, sheetEditText.trim()); closeActionSheet() } }}
-                    className="w-full py-3.5 rounded-xl text-[15px] font-semibold text-white transition-colors active:opacity-80"
+                    className="w-full h-14 rounded-2xl text-[18px] font-semibold text-white transition-colors active:opacity-80"
                     style={{ backgroundColor: cat.color, touchAction: 'manipulation' }}
                   >Save</button>
-                  <button onClick={backToMenu} className="w-full py-3.5 rounded-xl bg-[var(--bg-subtle)] text-[15px] font-medium text-[var(--text-2)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
+                  <button onClick={backToMenu} className="w-full h-14 rounded-2xl bg-[var(--bg-subtle)] text-[18px] font-semibold text-[var(--text-1)] active:bg-[var(--bg-pressed)] transition-colors" style={{ touchAction: 'manipulation' }}>Cancel</button>
                 </div>
               </>}
 
@@ -2378,36 +2814,40 @@ function NewCatForm({ name, setName, color, setColor, icon, setIcon, onSubmit, o
     <form onSubmit={onSubmit} className={mobile ? '' : 'mx-1 mt-1 p-3 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-nav)] shadow-sm'}>
       {/* Name + live icon preview */}
       <div className="flex items-center gap-2.5 mb-3">
-        <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors" style={{ backgroundColor: color.light }}>
-          {PreviewIcon && <PreviewIcon size={16} style={{ color: color.color }} strokeWidth={1.8} />}
+        <div className={`${mobile ? 'w-14 h-14 rounded-[14px]' : 'w-8 h-8 rounded-lg'} flex items-center justify-center shrink-0 transition-colors`} style={{ backgroundColor: color.light }}>
+          {PreviewIcon && <PreviewIcon size={mobile ? 26 : 16} style={{ color: darkenTo(color.color, 5) }} strokeWidth={mobile ? 2 : 1.8} />}
         </div>
         <input
           autoFocus
           value={name}
           onChange={e => setName(e.target.value)}
           onKeyDown={e => e.key === 'Escape' && onClose()}
-          placeholder="Category name…"
+          placeholder="List name…"
+          aria-label="List name"
           enterKeyHint="enter"
-          className={`flex-1 text-[var(--text-1)] placeholder-[var(--text-5)] outline-none border-b border-[var(--border)] pb-1.5 ${mobile ? 'text-base' : 'text-[13px]'}`}
-          style={{ fontSize: 16 }}
+          className={`flex-1 min-w-0 text-[var(--text-1)] placeholder-[var(--text-5)] outline-none ${mobile ? 'h-14 px-4 rounded-2xl border-[1.5px] border-[var(--border-inp)]' : 'border-b border-[var(--border)] pb-1.5'}`}
+          style={{ fontSize: mobile ? 18 : 16 }}
         />
       </div>
 
       {/* Color swatches */}
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-1.5">Color</p>
-      <div className={`flex gap-2 flex-wrap ${mobile ? 'mb-4' : 'mb-3'}`}>
+      <p className={mobile ? 'text-[16px] font-semibold text-[var(--text-1)] mb-2' : 'text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-1.5'}>Color</p>
+      <div className={`flex flex-wrap ${mobile ? 'gap-2.5 mb-5' : 'gap-2 mb-3'}`}>
         {PALETTE.map(p => (
           <button
             key={p.color} type="button" onClick={() => setColor(p)}
-            className={`rounded-full transition-transform hover:scale-110 active:scale-95 ${mobile ? 'w-7 h-7' : 'w-5 h-5'}`}
-            style={{ backgroundColor: p.color, outline: color.color === p.color ? `2.5px solid ${p.color}` : 'none', outlineOffset: 2 }}
-          />
+            aria-label="Choose color" aria-pressed={color.color === p.color}
+            className={`rounded-full flex items-center justify-center transition-transform hover:scale-110 active:scale-95 ${mobile ? 'w-9 h-9' : 'w-5 h-5'}`}
+            style={{ backgroundColor: p.color, outline: color.color === p.color ? '2.5px solid var(--text-1)' : 'none', outlineOffset: 2 }}
+          >
+            {color.color === p.color && <Check size={mobile ? 20 : 12} strokeWidth={3} className="text-white" />}
+          </button>
         ))}
       </div>
 
       {/* Icon picker */}
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-1.5">Icon</p>
-      <div className={`grid grid-cols-8 gap-1 ${mobile ? 'mb-5' : 'mb-3'}`}>
+      <p className={mobile ? 'text-[16px] font-semibold text-[var(--text-1)] mb-2' : 'text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-1.5'}>Icon</p>
+      <div className={`grid ${mobile ? 'grid-cols-6 gap-2 mb-5' : 'grid-cols-8 gap-1 mb-3'}`}>
         {CUSTOM_ICONS.map(name => {
           const Ic = ICON_MAP[name]
           if (!Ic) return null
@@ -2415,14 +2855,15 @@ function NewCatForm({ name, setName, color, setColor, icon, setIcon, onSubmit, o
           return (
             <button
               key={name} type="button" onClick={() => setIcon(name)}
-              className={`rounded-lg flex items-center justify-center transition-all active:scale-90 ${mobile ? 'w-9 h-9' : 'w-7 h-7'}`}
+              aria-label={name} aria-pressed={selected}
+              className={`flex items-center justify-center transition-all active:scale-90 ${mobile ? 'w-full aspect-square rounded-xl' : 'w-7 h-7 rounded-lg'}`}
               style={{
-                backgroundColor: selected ? color.color + '22' : 'transparent',
-                color: selected ? color.color : 'var(--text-3)',
-                outline: selected ? `1.5px solid ${color.color}55` : 'none',
+                backgroundColor: selected ? color.color + '33' : 'transparent',
+                color: selected ? darkenTo(color.color, 5) : 'var(--text-3)',
+                outline: selected ? `${mobile ? 2 : 1.5}px solid ${darkenTo(color.color, 5)}` : 'none',
               }}
             >
-              <Ic size={mobile ? 17 : 14} strokeWidth={1.8} />
+              <Ic size={mobile ? 22 : 14} strokeWidth={mobile ? 2 : 1.8} />
             </button>
           )
         })}
@@ -2431,14 +2872,14 @@ function NewCatForm({ name, setName, color, setColor, icon, setIcon, onSubmit, o
       <div className="flex gap-2">
         <button
           type="submit"
-          className={`flex-1 rounded-xl text-white font-semibold hover:opacity-80 active:scale-95 transition-all ${mobile ? 'py-3 text-[15px]' : 'py-1.5 text-[11px]'}`}
-          style={{ backgroundColor: color.color }}
+          className={`flex-1 text-white font-semibold hover:opacity-80 active:scale-95 transition-all ${mobile ? 'h-14 rounded-2xl text-[18px]' : 'py-1.5 rounded-xl text-[11px]'}`}
+          style={{ backgroundColor: darkenTo(color.color, 5) }}
         >
-          Add Category
+          Add list
         </button>
         <button
           type="button" onClick={onClose}
-          className={`flex-1 rounded-xl font-medium text-[var(--text-3)] bg-[#F0F2EF] hover:bg-[#E5E8E4] transition-colors ${mobile ? 'py-3 text-[15px]' : 'py-1.5 text-[11px]'}`}
+          className={`flex-1 bg-[#F0F2EF] hover:bg-[#E5E8E4] transition-colors ${mobile ? 'h-14 rounded-2xl text-[18px] font-semibold text-[var(--text-1)]' : 'py-1.5 rounded-xl text-[11px] font-medium text-[var(--text-3)]'}`}
         >
           Cancel
         </button>
@@ -2456,7 +2897,7 @@ function SortableCatCard({ id, className = '', children }) {
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 10 : 'auto' }}
-      className={`bg-[var(--bg-surface)] rounded-2xl border border-[var(--border)] shadow-sm overflow-hidden ${isDragging ? 'opacity-50 shadow-lg' : ''} ${className}`}
+      className={`bg-[var(--bg-surface)] rounded-[18px] md:rounded-2xl border border-[var(--border)] shadow-sm overflow-hidden ${isDragging ? 'opacity-50 shadow-lg' : ''} ${className}`}
     >
       {children(listeners, attributes)}
     </div>
@@ -2465,7 +2906,8 @@ function SortableCatCard({ id, className = '', children }) {
 
 // ── Settings Page ──────────────────────────────────────────────────────────
 
-function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder, onRestoreTask, onDeleteTask, user, onSignOut, clearingIds, clearingOrderMap }) {
+function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder, onRestoreTask, onDeleteTask, user, onSignOut, clearingIds, clearingOrderMap, initialShowAdd = false }) {
+  const isMobile = useIsMobile()
   const [changePwOpen, setChangePwOpen] = useState(false)
   const [pwCurrent, setPwCurrent]       = useState('')
   const [pwNew, setPwNew]               = useState('')
@@ -2494,7 +2936,7 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
   const [deletingId, setDeletingId]   = useState(null)
   const [exitingCatId, setExitingCatId] = useState(null)
   const [newCatId, setNewCatId]       = useState(null)
-  const [showAdd, setShowAdd]         = useState(false)
+  const [showAdd, setShowAdd]         = useState(initialShowAdd)
   const [addName, setAddName]         = useState('')
   const [addColor, setAddColor]       = useState(PALETTE[0])
   const [addIcon, setAddIcon]         = useState(CUSTOM_ICONS[0])
@@ -2518,7 +2960,8 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
   const startEdit = cat => {
     setEditingId(cat.id)
     setEditName(cat.name)
-    setEditColor(PALETTE.find(p => p.color === cat.color) ?? { color: cat.color, light: cat.light, dark: cat.dark })
+    const stored = cat.baseColor ?? cat.color
+    setEditColor(PALETTE.find(p => p.color === stored) ?? { color: stored, light: cat.light, dark: cat.baseDark ?? cat.dark })
     setEditIcon(cat.iconName ?? CUSTOM_ICONS[0])
     setDeletingId(null)
     setShowAdd(false)
@@ -2544,16 +2987,16 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
       {/* Header — desktop only; mobile shows title in top bar */}
       <div className="hidden md:flex items-center gap-2.5 mb-7">
         <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[#EEF3EC]">
-          <Settings size={20} style={{ color: '#7C9A7E' }} strokeWidth={1.75} />
+          <Settings size={20} style={{ color: '#3F6B45' }} strokeWidth={1.75} />
         </div>
         <h2 className="text-xl font-semibold text-[var(--text-1)]">Settings</h2>
       </div>
 
       {/* Categories section */}
-      <p className="text-[10px] font-semibold uppercase tracking-widest text-[var(--text-3)] mb-3">Categories</p>
+      <h3 className="text-[18px] font-bold text-[var(--text-1)] mb-2.5 md:text-[10px] md:font-semibold md:uppercase md:tracking-widest md:text-[var(--text-3)] md:mb-3">Your lists</h3>
       <DndContext sensors={catSensors} collisionDetection={closestCenter} onDragEnd={handleCatDragEnd}>
         <SortableContext items={categories.map(c => c.id)} strategy={verticalListSortingStrategy}>
-      <div className="space-y-2">
+      <div className="space-y-2.5 md:space-y-2">
         {categories.map(cat => {
           const activeCount   = tasks.filter(t => t.category === cat.id && !t.archived).length
           const archivedCount = tasks.filter(t => t.category === cat.id &&  t.archived).length
@@ -2569,36 +3012,39 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
 
               {/* Row */}
               {!isDeleting && (
-                <div className="flex items-center gap-3 px-4 py-3.5">
+                <div className="flex items-center gap-2.5 md:gap-3 pl-1.5 pr-2 md:px-4 min-h-[76px] md:min-h-0 md:py-3.5">
                   <span
                     {...(isEditing ? {} : dragListeners)}
                     {...(isEditing ? {} : dragAttributes)}
-                    className={`shrink-0 flex items-center text-[#D0DDD0] touch-none select-none transition-colors p-1 -ml-1 ${isEditing ? 'opacity-0 pointer-events-none' : 'cursor-grab active:cursor-grabbing hover:text-[#A8BAA8]'}`}
+                    aria-label="Drag to reorder"
+                    className={`shrink-0 flex items-center justify-center w-8 h-12 md:w-auto md:h-auto text-[var(--text-4)] md:text-[#8FA390] touch-none select-none transition-colors md:p-1 md:-ml-1 ${isEditing ? 'opacity-0 pointer-events-none' : 'cursor-grab active:cursor-grabbing hover:text-[#5E6B60]'}`}
                   >
-                    <GripVertical size={16} />
+                    <GripVertical size={isMobile ? 22 : 16} />
                   </span>
-                  <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors" style={{ backgroundColor: previewCat.light ?? cat.light }}>
-                    <CatIcon cat={previewCat} size={18} style={{ color: previewCat.color }} strokeWidth={1.75} />
+                  <div className="w-[52px] h-[52px] rounded-[14px] md:w-9 md:h-9 md:rounded-xl flex items-center justify-center shrink-0 transition-colors" style={{ backgroundColor: previewCat.light ?? cat.light }}>
+                    <CatIcon cat={previewCat} size={isMobile ? 26 : 18} style={{ color: isEditing ? darkenTo(previewCat.color, 5) : previewCat.color }} strokeWidth={isMobile ? 2 : 1.75} />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-[14px] font-medium text-[var(--text-1)] truncate">{cat.name}</p>
+                    <p className="text-[20px] font-bold md:text-[14px] md:font-medium text-[var(--text-1)] truncate">{cat.name}</p>
+                    <p className="md:hidden text-[16px] text-[var(--text-3)]">{activeCount} task{activeCount !== 1 ? 's' : ''}</p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       onClick={() => isEditing ? setEditingId(null) : startEdit(cat)}
-                      className="h-8 px-3 rounded-lg text-[12px] font-medium transition-all"
+                      className="h-12 px-4 rounded-xl text-[17px] font-semibold md:h-8 md:px-3 md:rounded-lg md:text-[12px] md:font-medium transition-all"
                       style={isEditing
-                        ? { color: 'var(--text-3)', backgroundColor: 'var(--bg-subtle)' }
-                        : { color: '#7C9A7E', backgroundColor: '#EEF3EC' }
+                        ? { color: 'var(--text-2)', backgroundColor: 'var(--bg-subtle)' }
+                        : { color: 'var(--accent-dark)', backgroundColor: 'var(--accent-tint)' }
                       }
                     >
                       {isEditing ? 'Cancel' : 'Edit'}
                     </button>
                     <button
                       onClick={() => { setDeletingId(cat.id); setEditingId(null) }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg text-[#C8BEB4] hover:text-rose-400 hover:bg-rose-50 transition-all"
+                      aria-label={`Delete ${cat.name}`}
+                      className="w-12 h-12 md:w-8 md:h-8 flex items-center justify-center rounded-xl md:rounded-lg text-[#B42318] md:text-[#5E6B60] hover:text-[#B42318] hover:bg-rose-50 transition-all"
                     >
-                      <X size={15} />
+                      {isMobile ? <Trash2 size={22} strokeWidth={2.1} /> : <X size={15} />}
                     </button>
                   </div>
                 </div>
@@ -2606,33 +3052,37 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
 
               {/* Inline edit panel */}
               {isEditing && !isDeleting && (
-                <div className="px-4 pb-4 border-t border-[var(--border-sub)] pt-3 space-y-3">
+                <div className="px-4 pb-4 border-t border-[var(--border-sub)] pt-4 md:pt-3 space-y-4 md:space-y-3">
                   <input
                     autoFocus
                     value={editName}
                     onChange={e => setEditName(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEditingId(null) }}
-                    placeholder="Category name"
-                    className="w-full px-3 py-2.5 rounded-xl border text-[14px] text-[var(--text-1)] outline-none transition-all"
-                    style={{ borderColor: editColor.color + '88', fontSize: 16 }}
+                    placeholder="List name"
+                    aria-label="List name"
+                    className="w-full px-4 md:px-3 h-14 md:h-auto md:py-2.5 rounded-2xl md:rounded-xl border-[1.5px] md:border text-[18px] md:text-[16px] text-[var(--text-1)] outline-none transition-all"
+                    style={{ borderColor: isMobile ? 'var(--border-inp)' : editColor.color + '88' }}
                   />
 
                   <div>
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-2">Color</p>
-                    <div className="flex gap-2 flex-wrap">
+                    <p className="text-[16px] font-semibold text-[var(--text-1)] mb-2 md:text-[10px] md:uppercase md:tracking-wider md:text-[var(--text-3)]">Color</p>
+                    <div className="flex gap-2.5 md:gap-2 flex-wrap">
                       {PALETTE.map(p => (
                         <button
                           key={p.color} type="button" onClick={() => setEditColor(p)}
-                          className="w-6 h-6 rounded-full transition-transform hover:scale-110 active:scale-95"
-                          style={{ backgroundColor: p.color, outline: editColor.color === p.color ? `2.5px solid ${p.color}` : 'none', outlineOffset: 2 }}
-                        />
+                          aria-label="Choose color" aria-pressed={editColor.color === p.color}
+                          className="w-9 h-9 md:w-6 md:h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110 active:scale-95"
+                          style={{ backgroundColor: p.color, outline: editColor.color === p.color ? '2.5px solid var(--text-1)' : 'none', outlineOffset: 2 }}
+                        >
+                          {editColor.color === p.color && <Check size={isMobile ? 20 : 14} strokeWidth={3} className="text-white" />}
+                        </button>
                       ))}
                     </div>
                   </div>
 
                   <div>
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)] mb-2">Icon</p>
-                    <div className="grid grid-cols-8 gap-1">
+                    <p className="text-[16px] font-semibold text-[var(--text-1)] mb-2 md:text-[10px] md:uppercase md:tracking-wider md:text-[var(--text-3)]">Icon</p>
+                    <div className="grid grid-cols-6 md:grid-cols-8 gap-2 md:gap-1">
                       {CUSTOM_ICONS.map(name => {
                         const Ic  = ICON_MAP[name]
                         const sel = editIcon === name
@@ -2640,14 +3090,15 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
                         return (
                           <button
                             key={name} type="button" onClick={() => setEditIcon(name)}
-                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-all active:scale-90"
+                            aria-label={name} aria-pressed={sel}
+                            className="w-full aspect-square md:w-8 md:h-8 md:aspect-auto rounded-xl md:rounded-lg flex items-center justify-center transition-all active:scale-90"
                             style={{
-                              backgroundColor: sel ? editColor.color + '22' : 'transparent',
-                              color: sel ? editColor.color : 'var(--text-3)',
-                              outline: sel ? `1.5px solid ${editColor.color}55` : 'none',
+                              backgroundColor: sel ? editColor.color + '33' : 'transparent',
+                              color: sel ? darkenTo(editColor.color, 5) : 'var(--text-3)',
+                              outline: sel ? `2px solid ${darkenTo(editColor.color, 5)}` : 'none',
                             }}
                           >
-                            <Ic size={15} strokeWidth={1.8} />
+                            <Ic size={isMobile ? 22 : 15} strokeWidth={isMobile ? 2 : 1.8} />
                           </button>
                         )
                       })}
@@ -2656,10 +3107,10 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
 
                   <button
                     onClick={saveEdit}
-                    className="w-full py-2.5 rounded-xl text-white text-[13px] font-semibold hover:opacity-80 active:scale-[0.98] transition-all"
-                    style={{ backgroundColor: editColor.color }}
+                    className="w-full h-14 md:h-auto md:py-2.5 rounded-2xl md:rounded-xl text-white text-[18px] md:text-[13px] font-semibold hover:opacity-80 active:scale-[0.98] transition-all"
+                    style={{ backgroundColor: darkenTo(editColor.color, 5) }}
                   >
-                    Save Changes
+                    Save changes
                   </button>
                 </div>
               )}
@@ -2667,9 +3118,9 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
               {/* Delete confirmation */}
               {isDeleting && (
                 <div className="px-4 py-4 bg-rose-50">
-                  <p className="text-[13px] font-semibold text-rose-700 mb-0.5">Delete "{cat.name}"?</p>
+                  <p className="text-[19px] md:text-[13px] font-bold md:font-semibold text-[#B42318] mb-0.5">Delete "{cat.name}"?</p>
                   {(activeCount + archivedCount) > 0 && (
-                    <p className="text-[12px] text-rose-500 mb-3">
+                    <p className="text-[16px] md:text-[12px] text-[#B42318] mb-3">
                       {activeCount + archivedCount} task{activeCount + archivedCount !== 1 ? 's' : ''} will be permanently deleted.
                     </p>
                   )}
@@ -2680,13 +3131,13 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
                         setExitingCatId(cat.id)
                         setTimeout(() => { onDelete(cat.id); setExitingCatId(null); setDeletingId(null) }, 220)
                       }}
-                      className="flex-1 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-[13px] font-semibold transition-colors"
+                      className="flex-1 h-12 md:h-auto md:py-2 rounded-xl bg-[#B42318] hover:bg-[#912018] text-white text-[17px] md:text-[13px] font-semibold transition-colors"
                     >
                       Delete
                     </button>
                     <button
                       onClick={() => setDeletingId(null)}
-                      className="flex-1 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] text-[var(--text-3)] text-[13px] font-medium hover:bg-[var(--bg-base)] transition-colors"
+                      className="flex-1 h-12 md:h-auto md:py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] text-[var(--text-1)] md:text-[var(--text-3)] text-[17px] md:text-[13px] font-semibold md:font-medium hover:bg-[var(--bg-base)] transition-colors"
                     >
                       Cancel
                     </button>
@@ -2702,11 +3153,12 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
       </DndContext>
 
         {/* Add new category */}
-        <div className="mt-2 bg-[var(--bg-surface)] rounded-2xl border border-dashed border-[#C8DAC7] shadow-sm overflow-hidden">
+        <div className={`mt-3 md:mt-2 rounded-2xl overflow-hidden ${showAdd ? 'bg-[var(--bg-surface)] border border-[var(--border)] shadow-sm' : 'border-[1.5px] md:border border-dashed border-[var(--border-inp)] md:border-[#C8DAC7] md:bg-[var(--bg-surface)] md:shadow-sm'}`}>
             {showAdd ? (
               <div className="p-4">
-                <p className="text-[12px] font-semibold text-[var(--text-med)] mb-3">New Category</p>
+                <p className="text-[20px] md:text-[12px] font-bold md:font-semibold text-[var(--text-1)] md:text-[var(--text-med)] mb-3">New list</p>
                 <NewCatForm
+                  mobile={isMobile}
                   name={addName} setName={setAddName}
                   color={addColor} setColor={setAddColor}
                   icon={addIcon}  setIcon={setAddIcon}
@@ -2717,68 +3169,70 @@ function SettingsPage({ categories, tasks, onUpdate, onDelete, onAdd, onReorder,
             ) : (
               <button
                 onClick={() => { setShowAdd(true); setEditingId(null); setDeletingId(null) }}
-                className="w-full flex items-center gap-2.5 px-4 py-3.5 text-[var(--text-3)] hover:text-[#7C9A7E] hover:bg-[var(--bg-hover)] transition-all"
+                className="w-full flex items-center justify-center md:justify-start gap-2 md:gap-2.5 h-14 md:h-auto md:px-4 md:py-3.5 text-[var(--accent-dark)] md:text-[var(--text-3)] hover:text-[#3F6B45] hover:bg-[var(--bg-hover)] transition-all"
               >
-                <Plus size={16} />
-                <span className="text-[13px] font-medium">New Category</span>
+                <Plus size={isMobile ? 22 : 16} strokeWidth={isMobile ? 2.6 : 2} />
+                <span className="text-[18px] md:text-[13px] font-semibold md:font-medium">New list</span>
               </button>
             )}
           </div>
 
       {/* Account section */}
-      <div className="mt-8 mb-2">
-        <p className="text-[10px] font-semibold uppercase tracking-widest text-[var(--text-3)] mb-3">Account</p>
+      <div className="mt-9 md:mt-8 mb-2">
+        <h3 className="text-[18px] font-bold text-[var(--text-1)] mb-2.5 md:text-[10px] md:font-semibold md:uppercase md:tracking-widest md:text-[var(--text-3)] md:mb-3">Account</h3>
         <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border)] shadow-sm overflow-hidden">
           {/* User row */}
-          <div className="flex items-center gap-3 px-4 py-3.5 border-b border-[var(--border-mod)]">
-            <div className="w-9 h-9 rounded-xl bg-[#EEF3EC] flex items-center justify-center shrink-0">
-              <span className="text-[15px] font-semibold text-[#7C9A7E]">{user?.email?.[0]?.toUpperCase()}</span>
+          <div className="flex items-center gap-3 px-3.5 md:px-4 min-h-[76px] md:min-h-0 py-3 md:py-3.5 border-b border-[var(--border-mod)]">
+            <div className="w-[52px] h-[52px] rounded-[14px] md:w-9 md:h-9 md:rounded-xl bg-[var(--accent-tint)] flex items-center justify-center shrink-0">
+              <span className="text-[22px] md:text-[15px] font-bold md:font-semibold text-[var(--accent-dark)]">{user?.email?.[0]?.toUpperCase()}</span>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-[14px] font-medium text-[var(--text-1)] truncate">{user?.email}</p>
-              <p className="text-[11px] text-[var(--text-3)]">Signed in</p>
+              <p className="text-[17px] md:text-[14px] font-semibold md:font-medium text-[var(--text-1)] truncate">{user?.email}</p>
+              <p className="text-[15px] md:text-[11px] text-[var(--text-3)]">Signed in</p>
             </div>
-            <button onClick={onSignOut} className="h-8 px-3 rounded-lg text-[12px] font-medium text-rose-400 hover:bg-rose-50 transition-all shrink-0">
+            <button onClick={onSignOut} className="h-12 px-4 rounded-xl bg-rose-50 md:bg-transparent md:h-8 md:px-3 md:rounded-lg text-[17px] md:text-[12px] font-semibold md:font-medium text-[#B42318] hover:bg-rose-50 transition-all shrink-0">
               Sign out
             </button>
           </div>
 
           {/* Change password */}
-          <button onClick={() => { setChangePwOpen(p => !p); setPwError(''); setPwSuccess(false) }} className="flex items-center justify-between w-full px-4 py-3.5 hover:bg-[var(--bg-hover)] transition-colors">
+          <button onClick={() => { setChangePwOpen(p => !p); setPwError(''); setPwSuccess(false) }} aria-expanded={changePwOpen} className="flex items-center justify-between w-full px-3.5 md:px-4 min-h-[72px] md:min-h-0 md:py-3.5 hover:bg-[var(--bg-hover)] transition-colors">
             <div className="flex items-center gap-3">
-              <KeyRound size={16} style={{ color: '#7C9A7E' }} />
-              <span className="text-[14px] font-medium text-[var(--text-1)]">Change Password</span>
+              <span className="w-11 h-11 md:w-auto md:h-auto rounded-xl bg-[var(--accent-tint)] md:bg-transparent flex items-center justify-center shrink-0">
+                <KeyRound size={isMobile ? 22 : 16} style={{ color: '#3F6B45' }} />
+              </span>
+              <span className="text-[18px] md:text-[14px] font-medium text-[var(--text-1)]">Change password</span>
             </div>
-            <ChevronDown size={16} className="text-[var(--text-3)]" style={{ transform: changePwOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+            <ChevronDown size={isMobile ? 24 : 16} className="text-[var(--text-3)]" style={{ transform: changePwOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
           </button>
 
           {changePwOpen && (
             <form onSubmit={handleChangePw} className="px-4 pb-4 pt-1 border-t border-[var(--border-mod)]">
               {pwSuccess ? (
-                <p className="text-[13px] text-[#7C9A7E] font-medium py-2">Password updated successfully!</p>
+                <p className="text-[17px] md:text-[13px] text-[#3F6B45] font-medium py-2">Password updated successfully!</p>
               ) : (
                 <>
-                  <div className="space-y-2 mb-3">
+                  <div className="space-y-2.5 md:space-y-2 mb-3 pt-2 md:pt-0">
                     <input
                       type="password" value={pwNew} onChange={e => setPwNew(e.target.value)}
                       placeholder="New password" required minLength={6}
-                      className="w-full px-3 py-2.5 rounded-xl border text-[var(--text-1)] placeholder-[var(--text-5)] outline-none bg-[var(--bg-base)] transition-colors"
-                      style={{ borderColor: 'var(--border)', fontSize: 15 }}
-                      onFocus={e => (e.target.style.borderColor = '#7C9A7EBB')}
-                      onBlur={e  => (e.target.style.borderColor = 'var(--border)')}
+                      className="w-full px-4 md:px-3 h-14 md:h-auto md:py-2.5 rounded-2xl md:rounded-xl border-[1.5px] md:border text-[18px] md:text-[15px] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none bg-[var(--bg-base)] transition-colors"
+                      style={{ borderColor: isMobile ? 'var(--border-inp)' : 'var(--border)' }}
+                      onFocus={e => (e.target.style.borderColor = '#3F6B45BB')}
+                      onBlur={e  => (e.target.style.borderColor = isMobile ? 'var(--border-inp)' : 'var(--border)')}
                     />
                     <input
                       type="password" value={pwConfirm} onChange={e => setPwConfirm(e.target.value)}
                       placeholder="Confirm new password" required
-                      className="w-full px-3 py-2.5 rounded-xl border text-[var(--text-1)] placeholder-[var(--text-5)] outline-none bg-[var(--bg-base)] transition-colors"
-                      style={{ borderColor: 'var(--border)', fontSize: 15 }}
-                      onFocus={e => (e.target.style.borderColor = '#7C9A7EBB')}
-                      onBlur={e  => (e.target.style.borderColor = 'var(--border)')}
+                      className="w-full px-4 md:px-3 h-14 md:h-auto md:py-2.5 rounded-2xl md:rounded-xl border-[1.5px] md:border text-[18px] md:text-[15px] text-[var(--text-1)] placeholder-[var(--text-5)] outline-none bg-[var(--bg-base)] transition-colors"
+                      style={{ borderColor: isMobile ? 'var(--border-inp)' : 'var(--border)' }}
+                      onFocus={e => (e.target.style.borderColor = '#3F6B45BB')}
+                      onBlur={e  => (e.target.style.borderColor = isMobile ? 'var(--border-inp)' : 'var(--border)')}
                     />
                   </div>
-                  {pwError && <p className="text-[12px] text-rose-500 mb-2">{pwError}</p>}
-                  <button type="submit" disabled={pwLoading} className="w-full py-2.5 rounded-xl text-white text-[14px] font-semibold transition-all disabled:opacity-60" style={{ backgroundColor: '#7C9A7E' }}>
-                    {pwLoading ? 'Updating…' : 'Update Password'}
+                  {pwError && <p className="text-[16px] md:text-[12px] text-[#B42318] mb-2">{pwError}</p>}
+                  <button type="submit" disabled={pwLoading} className="w-full h-14 md:h-auto md:py-2.5 rounded-2xl md:rounded-xl text-white text-[18px] md:text-[14px] font-semibold transition-all disabled:opacity-60" style={{ backgroundColor: '#3F6B45' }}>
+                    {pwLoading ? 'Updating…' : 'Update password'}
                   </button>
                 </>
               )}
