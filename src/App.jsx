@@ -734,7 +734,7 @@ export default function App() {
 
   // ── Mobile navigation (Lists home + tab bar) ──
   const isListsHome  = isMobile && mobileHome && !isSettings && !isStarred && !searchOpen && !!cat
-  const listsTabOn   = !isSettings && !isStarred && !searchOpen
+  const listsTabOn   = !isSettings && !isStarred
   const archivedHere = tasks.filter(t => t.category === active && t.archived).length
 
   const goListsHome = () => {
@@ -865,6 +865,7 @@ export default function App() {
               tasks={tasks}
               onOpen={openListFromHome}
               onNewList={() => { navTo('settings'); setSettingsOpenAdd(true) }}
+              onSearch={openSearch}
             />
           )}
 
@@ -904,7 +905,17 @@ export default function App() {
               ) : isSettings ? (
                 <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Settings</h2>
               ) : searchOpen ? (
-                <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Search</h2>
+                <>
+                  <button
+                    onClick={goListsHome}
+                    className="h-12 pl-2 pr-4 mb-3.5 rounded-full bg-[var(--accent-tint)] flex items-center gap-1 text-[17px] font-semibold text-[var(--text-1)] active:scale-95 transition-transform"
+                    style={{ touchAction: 'manipulation' }}
+                  >
+                    <ChevronLeft size={24} strokeWidth={2.4} className="text-[var(--accent-dark)]" />
+                    Lists
+                  </button>
+                  <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Search</h2>
+                </>
               ) : isStarred ? (
                 <div>
                   <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">Starred</h2>
@@ -1506,13 +1517,12 @@ export default function App() {
       {/* ════════ MOBILE TAB BAR ════════ */}
       <nav
         aria-label="Main"
-        className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-surface)] border-t-[1.5px] border-[#C9CFC6] z-10 grid grid-cols-4"
+        className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-surface)] border-t-[1.5px] border-[#C9CFC6] z-10 grid grid-cols-3"
         style={{ paddingTop: 8, paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)', paddingLeft: 'max(6px, env(safe-area-inset-left))', paddingRight: 'max(6px, env(safe-area-inset-right))' }}
       >
         {[
           { id: 'lists',    label: 'Lists',    Icon: List,     on: listsTabOn,              onClick: goListsHome },
           { id: 'starred',  label: 'Starred',  Icon: Star,     on: isStarred && !searchOpen, onClick: () => { if (isStarred) closeSearch(); else navTo('starred') } },
-          { id: 'search',   label: 'Search',   Icon: Search,   on: searchOpen,              onClick: openSearch },
           { id: 'settings', label: 'Settings', Icon: Settings, on: isSettings,              onClick: () => { if (!isSettings) navTo('settings') } },
         ].map(({ id, label, Icon, on, onClick }) => (
           <button
@@ -1540,7 +1550,7 @@ export default function App() {
 
 // ── Mobile Lists home ───────────────────────────────────────────────────────
 
-function MobileHome({ categories, tasks, onOpen, onNewList }) {
+function MobileHome({ categories, tasks, onOpen, onNewList, onSearch }) {
   const now      = new Date()
   const hour     = now.getHours()
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
@@ -1548,8 +1558,20 @@ function MobileHome({ categories, tasks, onOpen, onNewList }) {
   const total    = tasks.filter(t => !t.archived).length
   return (
     <div className="md:hidden">
-      <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">{greeting}</h2>
-      <p className="text-[17px] text-[var(--text-3)] mt-1">{today} · {total} task{total !== 1 ? 's' : ''}</p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[30px] font-bold leading-tight text-[var(--text-1)]">{greeting}</h2>
+          <p className="text-[17px] text-[var(--text-3)] mt-1">{today} · {total} task{total !== 1 ? 's' : ''}</p>
+        </div>
+        <button
+          onClick={onSearch}
+          aria-label="Search tasks"
+          className="w-12 h-12 shrink-0 rounded-[14px] bg-[var(--accent-tint)] text-[var(--accent-dark)] flex items-center justify-center active:scale-95 transition-transform"
+          style={{ touchAction: 'manipulation' }}
+        >
+          <Search size={24} strokeWidth={2.3} />
+        </button>
+      </div>
 
       <h3 className="text-[18px] font-bold text-[var(--text-1)] mt-6 mb-2.5">Your lists</h3>
       <nav aria-label="Your lists" className="flex flex-col gap-2.5">
