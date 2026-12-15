@@ -32,6 +32,11 @@ body { margin: 0; }
   --accent:      #3F6B45;
   --accent-dark: #2E5233;
   --accent-tint: #E6EFE4;
+
+  /* iPhone safe area. Needs viewport-fit=cover (index.html), otherwise iOS reports 0.
+     --safe-bottom keeps at least 12px on phones without a home indicator. */
+  --safe-bottom: max(env(safe-area-inset-bottom), 12px);
+  --tabbar-h:    calc(76px + var(--safe-bottom));   /* 8px top pad + 68px tabs + safe area */
 }
 
 /* Hide scrollbar on bottom nav */
@@ -268,7 +273,7 @@ body { margin: 0; }
 
 /* Bulk action bar — sits above mobile nav, flush on desktop */
 .bulk-bar {
-  padding-bottom: calc(env(safe-area-inset-bottom) + 96px);
+  padding-bottom: calc(var(--tabbar-h) + 12px);
 }
 @media (min-width: 768px) {
   .bulk-bar {
@@ -330,8 +335,8 @@ body { margin: 0; }
 .no-callout { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 /* Floating messages sit above the mobile tab bar + "Add a task" bar */
-.toast-pos  { bottom: calc(env(safe-area-inset-bottom) + 164px); }
-.banner-pos { bottom: calc(env(safe-area-inset-bottom) + 240px); }
+.toast-pos  { bottom: calc(var(--tabbar-h) + 80px); }   /* above the Add a task bar */
+.banner-pos { bottom: calc(var(--tabbar-h) + 156px); }
 @media (min-width: 768px) {
   .toast-pos  { bottom: 20px; }
   .banner-pos { bottom: auto; }

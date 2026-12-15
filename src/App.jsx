@@ -783,7 +783,14 @@ export default function App() {
   if (!user) return <AuthScreen />
 
   return (
-    <div className="flex bg-[var(--bg-base)]" style={{ fontFamily: "'Inter', system-ui, sans-serif", height: '100dvh' }}>
+    <div
+      className="flex bg-[var(--bg-base)]"
+      style={{
+        fontFamily: "'Inter', system-ui, sans-serif", height: '100dvh',
+        // keep content clear of the status bar / notch now that viewport-fit=cover is on
+        paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)',
+      }}
+    >
 
       {/* ════════ DESKTOP SIDEBAR ════════ */}
       <aside className="hidden md:flex w-60 shrink-0 flex-col bg-[var(--bg-nav)] border-r border-[var(--border-nav)]">
@@ -856,7 +863,7 @@ export default function App() {
       {/* ════════ MAIN CONTENT ════════ */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         <main id="main-scroll" className="flex-1 overflow-y-auto">
-        <div key={viewKey} className={`${navDir === 'right' ? 'slide-from-right' : navDir === 'left' ? 'slide-from-left' : 'view-enter'} px-4 md:px-10 pt-5 md:pt-8 pb-44 md:pb-10 max-w-xl mx-auto md:mx-0`}>
+        <div key={viewKey} className={`${navDir === 'right' ? 'slide-from-right' : navDir === 'left' ? 'slide-from-left' : 'view-enter'} px-4 md:px-10 pt-5 md:pt-8 pb-[calc(var(--tabbar-h)+92px)] md:pb-10 max-w-xl mx-auto md:mx-0`}>
 
           {/* Mobile: Lists home */}
           {isListsHome && (
@@ -1316,7 +1323,7 @@ export default function App() {
         <button
           onClick={() => setMobileAddOpen(true)}
           className="md:hidden fixed z-20 left-5 right-5 h-14 rounded-2xl flex items-center justify-center gap-2.5 text-white text-[18px] font-semibold shadow-lg active:scale-[0.98] transition-transform"
-          style={{ backgroundColor: cat.color, bottom: 'calc(env(safe-area-inset-bottom) + 96px)', touchAction: 'manipulation' }}
+          style={{ backgroundColor: cat.color, bottom: 'calc(var(--tabbar-h) + 12px)', touchAction: 'manipulation' }}
         >
           <Plus size={24} strokeWidth={2.6} />
           Add a task
@@ -1518,7 +1525,7 @@ export default function App() {
       <nav
         aria-label="Main"
         className="md:hidden fixed bottom-0 inset-x-0 bg-[var(--bg-surface)] border-t-[1.5px] border-[#C9CFC6] z-10 grid grid-cols-3"
-        style={{ paddingTop: 8, paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)', paddingLeft: 'max(6px, env(safe-area-inset-left))', paddingRight: 'max(6px, env(safe-area-inset-right))' }}
+        style={{ paddingTop: 8, paddingBottom: 'var(--safe-bottom)', paddingLeft: 'max(6px, env(safe-area-inset-left))', paddingRight: 'max(6px, env(safe-area-inset-right))' }}
       >
         {[
           { id: 'lists',    label: 'Lists',    Icon: List,     on: listsTabOn,              onClick: goListsHome },
